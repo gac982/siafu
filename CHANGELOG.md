@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.3 — 2026-12-06
+
+### Cambiado
+
+- `charm.land/bubbletea/v2` 2.1.1 → 2.2.0.
+- `charm.land/bubbles/v2` 2.2.1 → 2.2.2.
+- `charm.land/lipgloss/v2` 2.1.0 → 2.1.1.
+- `github.com/charmbracelet/x/ansi` 0.11.9 → 0.12.0.
+- `github.com/quic-go/quic-go` 0.65.0 → 0.66.0.
+- `github.com/shirou/gopsutil/v4` 4.26.10 → 4.26.11.
+- Transitivas: `purego 0.11.3`, `go-runewidth 0.0.31`, `uniseg` y `perfstat` actualizadas.
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e` y `make vuln` verdes.
+
 ## v0.4.2 — 2026-11-12
 
 ### Corregido

@@ -7,7 +7,7 @@
 ![Go version](https://img.shields.io/badge/go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
 ![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-lightgrey)
-![Status](https://img.shields.io/badge/status-v0.4.2-orange)
+![Status](https://img.shields.io/badge/status-v0.4.3-orange)
 
 **Terminal-based load testing, configured with YAML and written in Go.**
 
@@ -204,7 +204,7 @@ Expected output (values may vary):
 
 ```text
 [SIAFU logo]
-siafu v0.4.2 (8eb96fa) built 2026-11-12T23:39:17Z · linux/amd64
+siafu v0.4.3 (3c7bebe) built 2026-12-06T12:00:00Z · linux/amd64
 ```
 
 On a terminal, `version` prints the logo in color; when the output is not a TTY or `NO_COLOR` is set, it is rendered in plain text.
