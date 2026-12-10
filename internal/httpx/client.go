@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -70,7 +72,13 @@ func (r Result) ChecksPassed() int {
 type Transport struct {
 	HTTP http.RoundTripper
 	WS   *http.Transport
+
+	closed atomic.Bool
 }
+
+// IsClosed reports whether Close has been called. It is primarily useful for
+// lifecycle tests and observability.
+func (t *Transport) IsClosed() bool { return t.closed.Load() }
 
 // CloseIdleConnections releases idle connections held by both transports.
 func (t *Transport) CloseIdleConnections() {
@@ -86,6 +94,7 @@ func (t *Transport) CloseIdleConnections() {
 // closes the QUIC transport (UDP socket and read loop); HTTP/1.1 and HTTP/2
 // only drop idle connections. It is safe to call more than once.
 func (t *Transport) Close() error {
+	t.closed.Store(true)
 	var err error
 	switch closer := t.HTTP.(type) {
 	case io.Closer:
@@ -131,9 +140,17 @@ func NewTransportWithIdle(target config.Target, maxVUs, maxIdle int) (*Transport
 
 	tlsConfig := &tls.Config{InsecureSkipVerify: target.TLS.InsecureSkipVerify} //nolint:gosec // explicit test option
 	if target.TLS.CAFile != "" {
-		data, err := os.ReadFile(target.TLS.CAFile)
+		file, err := os.Open(target.TLS.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("leer ca_file: %w", err)
+		}
+		data, err := io.ReadAll(io.LimitReader(file, config.MaxCAFileBytes+1))
+		_ = file.Close()
+		if err != nil {
+			return nil, fmt.Errorf("leer ca_file: %w", err)
+		}
+		if len(data) > config.MaxCAFileBytes {
+			return nil, fmt.Errorf("ca_file supera el límite de %d MiB", config.MaxCAFileBytes>>20)
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(data) {
@@ -216,6 +233,40 @@ func (c *Client) SetAnalysisBudget(budget *AnalysisBudget) { c.analysis = budget
 // policy blocks until budget is available (closed-mode default).
 func (c *Client) SetAnalysisPolicy(policy string) { c.analysisPolicy = policy }
 
+var errInsecureRedirect = errors.New("redirect inseguro: https a http")
+
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	prev := via[len(via)-1].URL
+	if strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+		return errInsecureRedirect
+	}
+	if !sameOrigin(prev, req.URL) {
+		for name := range req.Header {
+			if redact.SensitiveHeader(name) {
+				req.Header.Del(name)
+			}
+		}
+	}
+	return nil
+}
+
+var readChunkPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
 // NewClient creates an isolated session (cookies included) sharing the
 // transport with the rest of the virtual users.
 func NewClient(target config.Target, transport *Transport, redactor *redact.Redactor) (*Client, error) {
@@ -223,7 +274,12 @@ func NewClient(target config.Target, transport *Transport, redactor *redact.Reda
 	if err != nil {
 		return nil, fmt.Errorf("base_url inválida: %w", err)
 	}
-	httpClient := &http.Client{Transport: transport.HTTP, Jar: newLazyJar(), Timeout: target.Timeout.Value()}
+	httpClient := &http.Client{
+		Transport:     transport.HTTP,
+		Jar:           newLazyJar(),
+		Timeout:       target.Timeout.Value(),
+		CheckRedirect: checkRedirect,
+	}
 	wsHTTPClient := &http.Client{Transport: transport.WS, Jar: httpClient.Jar, Timeout: target.Timeout.Value()}
 	return &Client{
 		httpClient:    httpClient,
@@ -231,141 +287,58 @@ func NewClient(target config.Target, transport *Transport, redactor *redact.Reda
 		base:          base,
 		redactor:      redactor,
 		requiredProto: requiredProtocol(target.HTTPVersion),
-		wsConns:       make(map[string]*websocket.Conn),
 		wsTimeout:     target.Timeout.Value(),
 	}, nil
 }
 
-// Do executes one prepared step.
+// Do executes one prepared step through its protocol driver.
 func (c *Client) Do(ctx context.Context, step PreparedStep, scope vars.Scope) Result {
-	if step.WS != nil {
-		return c.doWebSocket(ctx, step.WS, scope)
-	}
-	start := time.Now()
-
-	rawURL, err := step.URL.Render(scope)
-	if err != nil {
-		return Result{Duration: time.Since(start), ErrKind: ErrTemplate, Err: c.sanitize(err)}
-	}
-	resolved, err := c.resolveURL(rawURL)
-	if err != nil {
-		return Result{Duration: time.Since(start), ErrKind: ErrTemplate, Err: c.sanitize(err)}
-	}
-
-	body, err := step.Body.Render(scope)
-	if err != nil {
-		return Result{Duration: time.Since(start), ErrKind: ErrTemplate, Err: c.sanitize(err)}
-	}
-
-	headers := make(http.Header, len(step.Headers))
-	for name, tpl := range step.Headers {
-		value, err := tpl.Render(scope)
-		if err != nil {
-			return Result{Duration: time.Since(start), ErrKind: ErrTemplate, Err: c.sanitize(err)}
-		}
-		headers.Set(name, value)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, step.Method, resolved, strings.NewReader(body))
-	if err != nil {
-		return Result{Duration: time.Since(start), ErrKind: ErrTemplate, Err: c.sanitize(err)}
-	}
-	req.Header = headers
-
-	analyze := step.Expect.BodyContains != "" || len(step.Extract) > 0
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return Result{
-			Duration: time.Since(start),
-			ErrKind:  classifyError(ctx, err),
-			Err:      c.sanitize(err),
-		}
-	}
-	defer resp.Body.Close()
-
-	if c.requiredProto != 0 && resp.ProtoMajor != c.requiredProto {
-		return Result{
-			Duration: time.Since(start),
-			Status:   resp.StatusCode,
-			Protocol: resp.Proto,
-			ErrKind:  ErrProtocol,
-			Err:      fmt.Errorf("HTTP/%d requerido; el servidor negoció %s", c.requiredProto, resp.Proto),
-		}
-	}
-
-	var data []byte
-	var bytesRead int64
-	var readKind ErrorKind
-	var readErr error
-	var skipped bool
-	release := func() {}
-	if analyze {
-		data, bytesRead, readKind, readErr, release, skipped = readAnalyzedBody(ctx, resp.Body, c.analysis, c.analysisPolicy)
-	} else {
-		data, bytesRead, readKind, readErr = readResponseBody(resp.Body, false)
-	}
-	defer release()
-	duration := time.Since(start)
-
-	result := Result{
-		Status:          resp.StatusCode,
-		Protocol:        resp.Proto,
-		Duration:        duration,
-		Bytes:           bytesRead,
-		AnalysisSkipped: skipped,
-	}
-	if readKind == ErrBodyTooLarge {
-		result.ErrKind = ErrBodyTooLarge
-		result.Err = fmt.Errorf("el cuerpo supera el límite de lectura")
-		return result
-	}
-	if readErr != nil {
-		result.ErrKind = readKind
-		if result.ErrKind == "" {
-			result.ErrKind = classifyError(ctx, readErr)
-		}
-		result.Err = c.sanitize(readErr)
-		return result
-	}
-
-	expect := step.Expect
-	if skipped {
-		expect.BodyContains = ""
-	}
-	checks, reason := evaluateChecks(expect, resp.StatusCode, duration, data)
-	result.Checks = checks
-	result.CheckReason = reason
-	if reason != "" {
-		return result
-	}
-
-	if len(step.Extract) > 0 && !skipped {
-		extracted := make(map[string]string, len(step.Extract))
-		for _, key := range sortedExtractKeys(step.Extract) {
-			spec := step.Extract[key]
-			var value string
-			var err error
-			switch spec.Source {
-			case ExtractJSON:
-				value, err = extractJSON(data, spec.Path)
-			case ExtractHeader:
-				value, err = extractHeader(resp.Header, spec.Path)
-			default:
-				err = fmt.Errorf("origen de extracción desconocido")
-			}
-			if err != nil {
-				result.ErrKind = ErrExtract
-				result.Err = c.sanitize(fmt.Errorf("extraer %s: %w", key, err))
-				return result
-			}
-			extracted[key] = value
-		}
-		result.Extracted = extracted
-	}
-
-	return result
+	return step.Execute(ctx, c, scope)
 }
+
+// HTTPClient returns the session's HTTP client.
+func (c *Client) HTTPClient() *http.Client { return c.httpClient }
+
+// WSHTTPClient returns the client used for WebSocket handshakes.
+func (c *Client) WSHTTPClient() *http.Client { return c.wsHTTPClient }
+
+// BaseURL returns the target base URL.
+func (c *Client) BaseURL() *url.URL { return c.base }
+
+// RequiredProtocol returns the minimum HTTP major version, or 0 for any.
+func (c *Client) RequiredProtocol() int { return c.requiredProto }
+
+// Analysis returns the shared analysis budget and the exhaustion policy.
+func (c *Client) Analysis() (*AnalysisBudget, string) { return c.analysis, c.analysisPolicy }
+
+// WSTimeout returns the default WebSocket action timeout.
+func (c *Client) WSTimeout() time.Duration { return c.wsTimeout }
+
+// ResolveURL resolves a step URL against the target base.
+func (c *Client) ResolveURL(raw string) (string, error) { return c.resolveURL(raw) }
+
+// Sanitize redacts secrets from an error.
+func (c *Client) Sanitize(err error) error { return c.sanitize(err) }
+
+// WSConn returns a named WebSocket connection.
+func (c *Client) WSConn(name string) (*websocket.Conn, bool) {
+	conn, ok := c.wsConns[name]
+	return conn, ok
+}
+
+// SetWSConn stores a named WebSocket connection.
+func (c *Client) SetWSConn(name string, conn *websocket.Conn) {
+	if c.wsConns == nil {
+		c.wsConns = make(map[string]*websocket.Conn, 1)
+	}
+	c.wsConns[name] = conn
+}
+
+// DropWSConn closes and forgets a named WebSocket connection.
+func (c *Client) DropWSConn(name string) { c.dropWSConn(name) }
+
+// DeleteWSConn forgets a named WebSocket connection without closing it.
+func (c *Client) DeleteWSConn(name string) { delete(c.wsConns, name) }
 
 func (c *Client) sanitize(err error) error {
 	if err == nil || c.redactor == nil {
@@ -380,7 +353,15 @@ func (c *Client) resolveURL(raw string) (string, error) {
 		return "", fmt.Errorf("URL inválida %q: %w", raw, err)
 	}
 	if parsed.IsAbs() {
-		return parsed.String(), nil
+		switch strings.ToLower(parsed.Scheme) {
+		case "http", "https", "ws", "wss":
+			return parsed.String(), nil
+		default:
+			return "", fmt.Errorf("esquema no permitido %q", parsed.Scheme)
+		}
+	}
+	if parsed.Host != "" {
+		return "", fmt.Errorf("URL relativa con host no permitida %q", raw)
 	}
 	if strings.HasPrefix(raw, "/") {
 		return c.base.Scheme + "://" + c.base.Host + raw, nil
@@ -452,7 +433,7 @@ func classifyError(ctx context.Context, err error) ErrorKind {
 		return ErrTLS
 	}
 
-	if strings.Contains(err.Error(), "stopped after 10 redirects") {
+	if errors.Is(err, errInsecureRedirect) || strings.Contains(err.Error(), "stopped after 10 redirects") {
 		return ErrRedirect
 	}
 
@@ -472,8 +453,11 @@ func classifyError(ctx context.Context, err error) ErrorKind {
 // successfully retained bytes.
 func readAnalyzedBody(ctx context.Context, body io.Reader, budget *AnalysisBudget, policy string) ([]byte, int64, ErrorKind, error, func(), bool) {
 	data := make([]byte, 0, 4096)
-	chunk := make([]byte, 32*1024)
+	bufPtr := readChunkPool.Get().(*[]byte)
+	chunk := *bufPtr
+	defer readChunkPool.Put(bufPtr)
 	var acquired int64
+	var totalRead int64
 	noop := func() {}
 
 	release := func() {
@@ -486,41 +470,45 @@ func readAnalyzedBody(ctx context.Context, body io.Reader, budget *AnalysisBudge
 	for {
 		n, err := body.Read(chunk)
 		if n > 0 {
+			totalRead += int64(n)
 			if len(data)+n > maxAnalysisBody {
 				release()
 				return nil, maxAnalysisBody, ErrBodyTooLarge, nil, noop, false
 			}
 			if budget != nil {
 				if policy == "" {
-					if err := budget.Acquire(ctx, int64(n)); err != nil {
+					if acqErr := budget.Acquire(ctx, int64(n)); acqErr != nil {
 						release()
-						return nil, acquired, classifyError(ctx, err), err, noop, false
+						return nil, totalRead, classifyError(ctx, acqErr), acqErr, noop, false
 					}
 				} else if !budget.TryAcquire(int64(n)) {
 					release()
 					if err != nil && !errors.Is(err, io.EOF) {
-						return nil, acquired, "", err, noop, false
+						return nil, totalRead, "", err, noop, false
 					}
 					_, drained, drainKind, drainErr := readResponseBody(body, false)
-					drained += int64(n)
+					totalRead += drained
+					if drainKind == ErrBodyTooLarge || totalRead > maxDiscardBody {
+						return nil, totalRead, ErrBodyTooLarge, nil, noop, false
+					}
 					if drainErr != nil {
-						return nil, acquired + drained, drainKind, drainErr, noop, false
+						return nil, totalRead, drainKind, drainErr, noop, false
 					}
 					if policy == config.AnalysisFail {
-						return nil, acquired + drained, ErrAnalysisBudget, fmt.Errorf("presupuesto de análisis agotado"), noop, false
+						return nil, totalRead, ErrAnalysisBudget, fmt.Errorf("presupuesto de análisis agotado"), noop, false
 					}
-					return nil, acquired + drained, "", nil, noop, true
+					return nil, totalRead, "", nil, noop, true
 				}
 			}
 			acquired += int64(n)
 			data = append(data, chunk[:n]...)
 		}
 		if errors.Is(err, io.EOF) {
-			return data, acquired, "", nil, release, false
+			return data, totalRead, "", nil, release, false
 		}
 		if err != nil {
 			release()
-			return nil, acquired, "", err, noop, false
+			return nil, totalRead, "", err, noop, false
 		}
 	}
 }

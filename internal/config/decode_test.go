@@ -216,3 +216,10 @@ func TestDecodeBadDuration(t *testing.T) {
 		t.Fatalf("error = %v, want duration error", err)
 	}
 }
+
+func TestDecodeRejectsOversizedConfig(t *testing.T) {
+	huge := strings.NewReader(strings.Repeat("#", (4<<20)+1))
+	if _, err := Decode(huge); err == nil || !strings.Contains(err.Error(), "límite") {
+		t.Fatalf("Decode() = %v; want the configuration size limit", err)
+	}
+}

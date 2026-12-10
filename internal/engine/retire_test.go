@@ -16,7 +16,21 @@ func TestRetireSurplusIgnoresRetiringVUs(t *testing.T) {
 		active[i] = handle
 	}
 
-	retireSurplus(active, 19)
+	queue := make([]int, 0, 18)
+	for i := 0; i < 18; i++ {
+		queue = append(queue, i)
+	}
+	working := 18
+
+	retireSurplusQueue(active, &queue, &working, 19)
+	if working != 18 || len(queue) != 18 {
+		t.Fatalf("working/queue = %d/%d; want 18/18", working, len(queue))
+	}
+
+	retireSurplusQueue(active, &queue, &working, 17)
+	if working != 17 || len(queue) != 17 {
+		t.Fatalf("working/queue after retire = %d/%d; want 17/17", working, len(queue))
+	}
 
 	closed := 0
 	for _, handle := range active {
@@ -26,7 +40,7 @@ func TestRetireSurplusIgnoresRetiringVUs(t *testing.T) {
 		default:
 		}
 	}
-	if closed != 2 {
-		t.Fatalf("closed %d retire channels; want 2 (the ones already retiring)", closed)
+	if closed != 3 {
+		t.Fatalf("closed %d retire channels; want 3 (2 already retiring + 1 surplus)", closed)
 	}
 }

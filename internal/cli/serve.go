@@ -73,7 +73,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if err := serveListener(ctx, listener, web.NewServer(store, assets).Handler(), stdout, store.Dir); err != nil {
+	if err := serveListener(ctx, listener, web.NewServer(store, assets, web.LoopbackOnly(isLoopbackHost(host))).Handler(), stdout, store.Dir); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -85,22 +85,34 @@ func serveListener(ctx context.Context, listener net.Listener, handler http.Hand
 }
 
 func serveListenerWithReady(ctx context.Context, listener net.Listener, handler http.Handler, stdout io.Writer, resultsDir string, onReady func(string)) error {
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
+	done := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		defer close(done)
+		<-serveCtx.Done()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
+
 	url := "http://" + listener.Addr().String()
 	fmt.Fprintf(stdout, "siafu serve escuchando en %s (resultados: %s)\n", url, resultsDir)
 	if onReady != nil {
 		onReady(url)
 	}
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err := server.Serve(listener)
+	cancel()
+	<-done
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

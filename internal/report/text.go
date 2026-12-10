@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/gac982/siafu/internal/humanfmt"
 	"github.com/gac982/siafu/internal/metrics"
 
 	"github.com/gac982/siafu/internal/safetext"
@@ -47,7 +48,7 @@ func Text(r Report) string {
 	fmt.Fprintf(&b, "  Latencia:        mín %s · máx %s · media %s\n",
 		formatDuration(r.Global.Latency.Min), formatDuration(r.Global.Latency.Max), formatDuration(r.Global.Latency.Mean))
 	fmt.Fprintf(&b, "  Checks:          %d/%d (%.2f%%)\n", r.Global.ChecksPassed, r.Global.ChecksTotal, checkRate(r.Global))
-	fmt.Fprintf(&b, "  Bytes leídos:    %s\n", formatBytes(uint64(r.Global.TransferredBytes)))
+	fmt.Fprintf(&b, "  Bytes leídos:    %s\n", humanfmt.Bytes(uint64(r.Global.TransferredBytes)))
 	fmt.Fprintf(&b, "  Canceladas:      %d\n", r.Global.Canceled)
 	if r.Global.AnalysisSkipped > 0 {
 		fmt.Fprintf(&b, "  Análisis omitido: %d pasos\n", r.Global.AnalysisSkipped)
@@ -136,7 +137,7 @@ func Text(r Report) string {
 	fmt.Fprintln(&b, "GENERADOR")
 	fmt.Fprintf(&b, "  CPU:  promedio %.1f%% · máximo %.1f%%\n", r.Host.CPUAvg, r.Host.CPUMax)
 	fmt.Fprintf(&b, "  RAM:  máximo %.1f%%\n", r.Host.MemMaxPercent)
-	fmt.Fprintf(&b, "  RED:  pico ↓ %s · ↑ %s\n", formatRate(r.Host.NetRxPeak), formatRate(r.Host.NetTxPeak))
+	fmt.Fprintf(&b, "  RED:  pico ↓ %s · ↑ %s\n", humanfmt.Rate(r.Host.NetRxPeak), humanfmt.Rate(r.Host.NetTxPeak))
 	fmt.Fprintln(&b, "  (métricas del equipo que ejecutó siafu, no del destino)")
 
 	return b.String()
@@ -169,26 +170,6 @@ func formatProtocols(protocols map[string]int64) string {
 		parts = append(parts, fmt.Sprintf("%s: %d", name, protocols[name]))
 	}
 	return strings.Join(parts, " · ")
-}
-
-func formatBytes(value uint64) string {
-	const unit = 1024
-	if value < unit {
-		return fmt.Sprintf("%d B", value)
-	}
-	div, exp := uint64(unit), 0
-	for n := value / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	if exp >= len("KMGTPE") {
-		exp = len("KMGTPE") - 1
-	}
-	return fmt.Sprintf("%.1f %cB", float64(value)/float64(div), "KMGTPE"[exp])
-}
-
-func formatRate(value float64) string {
-	return formatBytes(uint64(value)) + "/s"
 }
 
 func renderOpenLoop(b *strings.Builder, o *OpenLoopSummary) {

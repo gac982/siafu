@@ -470,7 +470,7 @@ func TestPrepareMergesTargetAndStepHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	headers := plan.Scenarios[0].Steps[0].Headers
+	headers := plan.Scenarios[0].Steps[0].driver.(*httpDriver).Headers
 	for key, want := range map[string]string{"Accept": "text/html", "X-Target": "t", "X-Step": "s"} {
 		got, err := headers[key].Render(vars.Scope{})
 		if err != nil || got != want {
@@ -492,12 +492,16 @@ func TestPrepareExtractSpecs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	specs := plan.Scenarios[0].Steps[0].Extract
+	specs := plan.Scenarios[0].Steps[0].driver.(*httpDriver).Extract
 	if specs["id"].Source != ExtractJSON || specs["id"].Path != "data.id" {
 		t.Errorf("json spec = %+v", specs["id"])
 	}
 	if specs["sid"].Source != ExtractHeader || specs["sid"].Path != "X-Session" {
 		t.Errorf("header spec = %+v", specs["sid"])
+	}
+	order := plan.Scenarios[0].Steps[0].driver.(*httpDriver).ExtractOrder
+	if len(order) != 2 || order[0] != "id" || order[1] != "sid" {
+		t.Errorf("extract order = %v; want [id sid]", order)
 	}
 }
 
@@ -638,5 +642,19 @@ func TestAnalysisFailWhenBudgetExhausted(t *testing.T) {
 	}
 	if !res.Failed() {
 		t.Fatal("failed analysis did not mark the step as failed")
+	}
+}
+
+func TestNewTransportRejectsOversizedCAFile(t *testing.T) {
+	path := t.TempDir() + "/ca.pem"
+	if err := os.WriteFile(path, []byte(strings.Repeat("A", (1<<20)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewTransportWithIdle(config.Target{
+		BaseURL: "https://localhost",
+		TLS:     config.TLSConfig{CAFile: path},
+	}, 1, 0)
+	if err == nil || !strings.Contains(err.Error(), "límite") {
+		t.Fatalf("NewTransport() = %v; want the CA size limit", err)
 	}
 }

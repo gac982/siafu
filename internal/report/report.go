@@ -66,6 +66,7 @@ type Finding struct {
 
 // ThresholdResult compares one observed metric with its threshold.
 type ThresholdResult struct {
+	ID        ThresholdID `json:"id,omitempty"`
 	Name      string
 	Expected  string
 	Observed  string
@@ -145,11 +146,15 @@ func Build(snapshot metrics.Snapshot, cfg *config.Config, host sysmetrics.Summar
 	if actual == 0 {
 		actual = snapshot.Elapsed
 	}
-	if planned > 0 && snapshot.Total > 0 {
-		snapshot.RPSAvg = float64(snapshot.Total) / planned.Seconds()
+	denom := planned
+	if meta.Aborted || meta.MemoryExceeded || denom <= 0 {
+		denom = actual
+	}
+	if denom > 0 && snapshot.Total > 0 {
+		snapshot.RPSAvg = float64(snapshot.Total) / denom.Seconds()
 		for i := range snapshot.Scenarios {
 			if snapshot.Scenarios[i].Total > 0 {
-				snapshot.Scenarios[i].RPSAvg = float64(snapshot.Scenarios[i].Total) / planned.Seconds()
+				snapshot.Scenarios[i].RPSAvg = float64(snapshot.Scenarios[i].Total) / denom.Seconds()
 			}
 		}
 	}

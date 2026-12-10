@@ -344,3 +344,42 @@ func TestAPICorruptRun(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityHeaders(t *testing.T) {
+	store, _ := seedWebStore(t)
+	handler := newHandler(t, store)
+	rec := doRequest(t, handler, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	for name, want := range map[string]string{
+		"Content-Security-Policy": "default-src 'self'",
+		"X-Frame-Options":         "DENY",
+		"Referrer-Policy":         "no-referrer",
+	} {
+		if got := rec.Header().Get(name); !strings.Contains(got, want) {
+			t.Errorf("%s = %q; want %q", name, got, want)
+		}
+	}
+}
+
+func TestLoopbackOnlyRejectsForeignHost(t *testing.T) {
+	store, _ := seedWebStore(t)
+	server := NewServer(store, AssetsFS(), LoopbackOnly(true))
+
+	req := httptest.NewRequest(http.MethodGet, "http://evil.example/api/health", nil)
+	req.Host = "evil.example"
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign host status = %d; want 403", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/health", nil)
+	req.Host = "127.0.0.1"
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("loopback host status = %d; want 200", rec.Code)
+	}
+}

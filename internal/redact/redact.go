@@ -83,7 +83,7 @@ func (r *Redactor) Message(s string) string {
 	return s
 }
 
-var urlPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
+var urlPattern = regexp.MustCompile(`(?:https?|wss?)://[^\s"'<>]+`)
 
 // Scrub masks every URL found in free text, then replaces known secrets.
 func (r *Redactor) Scrub(s string) string {

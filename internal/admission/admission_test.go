@@ -157,3 +157,21 @@ func TestCheckOpenBudgetAboveAbsolute(t *testing.T) {
 		t.Fatalf("error = %v, want budget maximum", err)
 	}
 }
+
+func TestCheckRejectsAnalysisBudgetOverReservation(t *testing.T) {
+	cfg := configWith(100, 100)
+	cfg.Limits.AnalysisBudgetMB = 128
+	err := Check(cfg)
+	if err == nil || !strings.Contains(err.Error(), "analysis_budget_mb") {
+		t.Fatalf("Check() = %v; want analysis_budget_mb rejection", err)
+	}
+}
+
+func TestCheckReservesAnalysisBudget(t *testing.T) {
+	cfg := configWith(400, 100)
+	cfg.Limits.AnalysisBudgetMB = 50
+	err := Check(cfg)
+	if err == nil || !strings.Contains(err.Error(), "368") {
+		t.Fatalf("Check() = %v; want the reduced VU maximum after the analysis reserve", err)
+	}
+}

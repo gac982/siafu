@@ -13,25 +13,14 @@ import (
 	"os"
 	"strings"
 
+	"github.com/gac982/siafu/internal/humanfmt"
 	"github.com/gac982/siafu/internal/orchestrator"
 	"github.com/gac982/siafu/internal/results"
 
 	"github.com/gac982/siafu/internal/safetext"
 )
 
-type comparison struct {
-	A     results.IndexEntry `json:"a"`
-	B     results.IndexEntry `json:"b"`
-	Delta comparisonDelta    `json:"delta"`
-}
-
-type comparisonDelta struct {
-	P95MS          float64 `json:"p95_ms"`
-	RPSAvg         float64 `json:"rps_avg"`
-	ErrorRate      float64 `json:"error_rate"`
-	Requests       int64   `json:"requests"`
-	VerdictChanged bool    `json:"verdict_changed"`
-}
+type comparison = results.Comparison
 
 func runRuns(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -149,7 +138,7 @@ func runRunsList(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	filtered := filterEntries(entries, *mode, *verdict, *query, *limit)
+	filtered := results.Filter(entries, results.Query{Mode: *mode, Verdict: *verdict, Text: *query, Limit: *limit})
 	if *asJSON {
 		if filtered == nil {
 			filtered = []results.IndexEntry{}
@@ -224,7 +213,7 @@ func runRunsCompare(args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	cmp := compareRuns(first, second)
+	cmp := results.Compare(first, second)
 	if *asJSON {
 		return writeJSON(stdout, cmp, stderr)
 	}
@@ -265,7 +254,7 @@ func runRunsPrune(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "se eliminaría %d corrida(s):\n", len(entries))
 		for _, entry := range entries {
-			fmt.Fprintf(stdout, "  %s  %s\n", entry.RunID, entry.Name)
+			fmt.Fprintf(stdout, "  %s  %s\n", entry.RunID, safetext.Line(entry.Name))
 		}
 		return 0
 	}
@@ -300,22 +289,6 @@ func runRunsReindex(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func compareRuns(first, second results.RunRecord) comparison {
-	a := first.IndexEntry()
-	b := second.IndexEntry()
-	return comparison{
-		A: a,
-		B: b,
-		Delta: comparisonDelta{
-			P95MS:          b.P95MS - a.P95MS,
-			RPSAvg:         b.RPSAvg - a.RPSAvg,
-			ErrorRate:      b.ErrorRate - a.ErrorRate,
-			Requests:       b.Requests - a.Requests,
-			VerdictChanged: a.Verdict != b.Verdict,
-		},
-	}
-}
-
 func printRunsList(w io.Writer, entries []results.IndexEntry) {
 	fmt.Fprintf(w, "%-40s  %-19s  %-7s  %-14s  %-9s  %-8s  %-10s  %s\n",
 		"ID", "FECHA", "MODO", "VEREDICTO", "P95", "ERRORES", "RPS", "NOMBRE")
@@ -325,8 +298,8 @@ func printRunsList(w io.Writer, entries []results.IndexEntry) {
 			entry.CreatedAt.Local().Format("2006-01-02 15:04:05"),
 			entry.Mode,
 			entry.Verdict,
-			formatMS(entry.P95MS),
-			formatPercent(entry.ErrorRate),
+			humanfmt.Millis(entry.P95MS),
+			humanfmt.Percent(entry.ErrorRate),
 			entry.RPSAvg,
 			safetext.Line(entry.Name),
 		)
@@ -337,9 +310,9 @@ func printComparison(w io.Writer, cmp comparison) {
 	fmt.Fprintf(w, "A: %s · %s (%s)\n", cmp.A.RunID, safetext.Line(cmp.A.Name), cmp.A.Verdict)
 	fmt.Fprintf(w, "B: %s · %s (%s)\n\n", cmp.B.RunID, safetext.Line(cmp.B.Name), cmp.B.Verdict)
 	fmt.Fprintf(w, "%-12s %-12s %-12s %s\n", "MÉTRICA", "A", "B", "DELTA")
-	fmt.Fprintf(w, "%-12s %-12s %-12s %s\n", "p95", formatMS(cmp.A.P95MS), formatMS(cmp.B.P95MS), signedMS(cmp.Delta.P95MS))
-	fmt.Fprintf(w, "%-12s %-12.1f %-12.1f %s\n", "RPS", cmp.A.RPSAvg, cmp.B.RPSAvg, signedFloat(cmp.Delta.RPSAvg))
-	fmt.Fprintf(w, "%-12s %-12s %-12s %s\n", "error rate", formatPercent(cmp.A.ErrorRate), formatPercent(cmp.B.ErrorRate), signedPercent(cmp.Delta.ErrorRate))
+	fmt.Fprintf(w, "%-12s %-12s %-12s %s\n", "p95", humanfmt.Millis(cmp.A.P95MS), humanfmt.Millis(cmp.B.P95MS), humanfmt.SignedMillis(cmp.Delta.P95MS))
+	fmt.Fprintf(w, "%-12s %-12.1f %-12.1f %s\n", "RPS", cmp.A.RPSAvg, cmp.B.RPSAvg, humanfmt.SignedFloat(cmp.Delta.RPSAvg))
+	fmt.Fprintf(w, "%-12s %-12s %-12s %s\n", "error rate", humanfmt.Percent(cmp.A.ErrorRate), humanfmt.Percent(cmp.B.ErrorRate), humanfmt.SignedPercent(cmp.Delta.ErrorRate))
 	fmt.Fprintf(w, "%-12s %-12d %-12d %+d\n", "requests", cmp.A.Requests, cmp.B.Requests, cmp.Delta.Requests)
 }
 
@@ -351,62 +324,6 @@ func writeJSON(w io.Writer, value any, stderr io.Writer) int {
 		return 2
 	}
 	return 0
-}
-
-func filterEntries(entries []results.IndexEntry, mode, verdict, query string, limit int) []results.IndexEntry {
-	filtered := make([]results.IndexEntry, 0, len(entries))
-	for _, entry := range entries {
-		if mode != "" && !strings.EqualFold(entry.Mode, mode) {
-			continue
-		}
-		if verdict != "" && !strings.EqualFold(entry.Verdict, verdict) {
-			continue
-		}
-		if query != "" && !containsFold(entry.Name+" "+entry.Tag+" "+entry.RunID, query) {
-			continue
-		}
-		filtered = append(filtered, entry)
-	}
-	if limit > 0 && len(filtered) > limit {
-		filtered = filtered[:limit]
-	}
-	return filtered
-}
-
-func containsFold(haystack, needle string) bool {
-	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
-}
-
-func formatMS(ms float64) string {
-	if ms >= 1000 {
-		return fmt.Sprintf("%.2fs", ms/1000)
-	}
-	return fmt.Sprintf("%.1fms", ms)
-}
-
-func formatPercent(rate float64) string {
-	return fmt.Sprintf("%.2f%%", rate*100)
-}
-
-func signedMS(ms float64) string {
-	if ms >= 0 {
-		return "+" + formatMS(ms)
-	}
-	return formatMS(ms)
-}
-
-func signedFloat(value float64) string {
-	if value >= 0 {
-		return fmt.Sprintf("+%.1f", value)
-	}
-	return fmt.Sprintf("%.1f", value)
-}
-
-func signedPercent(rate float64) string {
-	if rate >= 0 {
-		return fmt.Sprintf("+%.2fpp", rate*100)
-	}
-	return fmt.Sprintf("%.2fpp", rate*100)
 }
 
 func loadRun(store *results.Store, id string, stderr io.Writer) (results.RunRecord, int) {

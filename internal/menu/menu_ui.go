@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"fmt"
@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gac982/siafu/internal/orchestrator"
+	"github.com/gac982/siafu/internal/safetext"
 	"github.com/gac982/siafu/internal/tui"
 	"github.com/gac982/siafu/internal/version"
 )
@@ -26,6 +27,7 @@ type menuDeps struct {
 	openBrowser func(string) error
 	startServer func(string, string) (string, func(), error)
 	now         func() time.Time
+	warning     string
 }
 
 type screen interface {
@@ -132,6 +134,9 @@ func (m appModel) View() tea.View {
 	}
 	body := top.View(m.width, m.height)
 	footer := "↑↓ mover · Enter elegir · Esc/q volver · Ctrl+C salir"
+	if m.deps.warning != "" {
+		footer = "⚠ " + safetext.Line(m.deps.warning) + " · " + footer
+	}
 	view := tea.NewView(renderFrame(version.Version, breadcrumb, body, footer, m.width, m.height))
 	view.AltScreen = true
 	view.BackgroundColor = tui.Ink
@@ -142,6 +147,9 @@ func (m appModel) View() tea.View {
 func runMenuUI(in io.Reader, out, errOut io.Writer) int {
 	deps := defaultMenuDeps()
 	deps.errOut = errOut
+	deps.startServer = func(addr, dir string) (string, func(), error) {
+		return defaultStartServer(&deps, addr, dir)
+	}
 	program := tea.NewProgram(newApp(&deps), tea.WithInput(in), tea.WithOutput(out))
 	final, err := program.Run()
 	if err != nil {
@@ -162,7 +170,6 @@ func defaultMenuDeps() menuDeps {
 		candidates:  configCandidates,
 		exec:        defaultExec,
 		openBrowser: openInBrowser,
-		startServer: defaultStartServer,
 		now:         time.Now,
 	}
 }

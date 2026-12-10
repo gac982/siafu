@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"fmt"
@@ -93,7 +93,7 @@ func newPruneScreen(deps *menuDeps) *pruneScreen {
 		confirm: newTextField("SI para confirmar", ""),
 		stage:   "keep",
 	}
-	store, err := openRunsStore(deps.resultsDir, deps.errOut)
+	store, err := openRunsStore(deps, deps.resultsDir)
 	if err != nil {
 		s.err = err
 		return s
@@ -140,7 +140,7 @@ func (s *pruneScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			s.err = fmt.Errorf("debe ser un entero mayor o igual que 0")
 			return s, nil
 		}
-		store, err := openRunsStore(s.deps.resultsDir, s.deps.errOut)
+		store, err := openRunsStore(s.deps, s.deps.resultsDir)
 		if err != nil {
 			s.err = err
 			return s, nil
@@ -231,11 +231,12 @@ func (s *pruneScreen) View(width, height int) string {
 
 type reindexScreen struct {
 	baseScreen
+	deps   *menuDeps
 	result string
 }
 
 func newReindexScreen(deps *menuDeps) *reindexScreen {
-	s := &reindexScreen{}
+	s := &reindexScreen{deps: deps}
 	if _, err := os.Stat(deps.resultsDir); os.IsNotExist(err) {
 		s.result = fmt.Sprintf("No hay historial en %s.", deps.resultsDir)
 		return s
@@ -248,6 +249,7 @@ func newReindexScreen(deps *menuDeps) *reindexScreen {
 		s.result = err.Error()
 		return s
 	}
+	deps.attachWarnings(store)
 	if err := store.Reindex(); err != nil {
 		s.result = err.Error()
 		return s
@@ -272,7 +274,7 @@ func (s *reindexScreen) View(width, height int) string {
 	return lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.NewStyle().Foreground(tui.Bone).Bold(true).Render("Reindexar"),
 		"",
-		s.result,
+		safetext.Multiline(s.result),
 		"",
 		lipgloss.NewStyle().Foreground(tui.Ash).Render("Enter/Esc volver"),
 	)

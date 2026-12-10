@@ -708,3 +708,85 @@ func TestStorePruneIDsRejectsTraversal(t *testing.T) {
 		t.Fatal("PruneIDs aceptó un ID con traversal")
 	}
 }
+
+func TestStoreLoadRejectsEscapingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	id := "20260101-000000-symlink-1234"
+	if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "run.json")
+	data, err := json.Marshal(RunRecord{SchemaVersion: SchemaVersion, RunID: id, Name: "outside"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, id, recordFile)); err != nil {
+		t.Skipf("symlinks no disponibles: %v", err)
+	}
+	if _, err := store.Load(id); err == nil {
+		t.Fatal("Load() followed a symlink outside the results store")
+	}
+}
+
+func TestStoreLoadRejectsOversizedRecord(t *testing.T) {
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	id := "20260101-000000-huge-1234"
+	if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id, recordFile), bytes.Repeat([]byte(" "), (16<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(id); err == nil || !strings.Contains(err.Error(), "supera") {
+		t.Fatalf("Load() = %v; want the record size limit", err)
+	}
+}
+
+func TestStoreSaveIgnoresStaleTempDir(t *testing.T) {
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	rec := RunRecord{RunID: "20260101-000000-stale-1234", Name: "stale", Mode: "closed", Verdict: "PASS", CreatedAt: time.Now()}
+	if err := os.Mkdir(filepath.Join(dir, "."+rec.RunID+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(rec, nil, "summary"); err != nil {
+		t.Fatalf("Save() with a stale temp dir = %v", err)
+	}
+}
+
+func TestStoreListWaitsForExclusiveLock(t *testing.T) {
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	if _, err := store.Save(RunRecord{Name: "one", Mode: "closed", Verdict: "PASS", CreatedAt: time.Now()}, nil, "s"); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = store.withLock(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = store.List()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("List() completed while an exclusive lock was held")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	<-done
+}

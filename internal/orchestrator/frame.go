@@ -36,7 +36,7 @@ func frameFrom(cfg *config.Config, latest metrics.Snapshot, host sysmetrics.Snap
 		Dropped:      status.Dropped,
 		Metrics:      latest,
 		Host:         host,
-		Logs:         logs.Lines(),
+		Logs:         logs.Tail(256),
 		State:        state,
 	}
 }

@@ -14,12 +14,13 @@ import {
 const app = document.getElementById("app");
 const filters = { q: "", mode: "", verdict: "" };
 let runsCache = null;
+let renderController = null;
 
 window.addEventListener("hashchange", () => render());
 window.addEventListener("DOMContentLoaded", () => render());
 
-async function getJSON(url) {
-  const response = await fetch(url, { headers: { Accept: "application/json" } });
+async function getJSON(url, signal = renderController?.signal) {
+  const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText}`);
   }
@@ -40,6 +41,9 @@ function parseRoute() {
 }
 
 async function render() {
+  if (renderController) renderController.abort();
+  renderController = new AbortController();
+
   const loading = document.createElement("div");
   loading.className = "hero";
   loading.innerHTML = `<img src="/logo.png" alt="Siafu"><p class="empty">Cargando…</p>`;
@@ -55,6 +59,7 @@ async function render() {
       await renderList();
     }
   } catch (error) {
+    if (error.name === "AbortError" || renderController.signal.aborted) return;
     const message = document.createElement("p");
     message.className = "error";
     message.textContent = `No se pudieron cargar los resultados: ${error.message}`;
@@ -136,21 +141,21 @@ async function renderList() {
   app.innerHTML = `
     <div class="page-actions">
       <h1>Corridas guardadas</h1>
-      <button id="refresh-runs" class="raw" type="button">Refrescar</button>
+      <button id="refresh-runs" class="raw" type="button" aria-label="Refrescar corridas">Refrescar</button>
     </div>
     <section class="filters" aria-label="Filtros">
-      <input id="filter-q" type="search" placeholder="Buscar por nombre, tag o id" value="${escapeHTML(filters.q)}">
-      <select id="filter-mode">
+      <input id="filter-q" type="search" aria-label="Buscar corridas" placeholder="Buscar por nombre, tag o id" value="${escapeHTML(filters.q)}">
+      <select id="filter-mode" aria-label="Filtrar por modo">
         <option value="">Todos los modos</option>
         <option value="closed"${filters.mode === "closed" ? " selected" : ""}>cerrado</option>
         <option value="open"${filters.mode === "open" ? " selected" : ""}>open-loop</option>
       </select>
-      <select id="filter-verdict">
+      <select id="filter-verdict" aria-label="Filtrar por veredicto">
         <option value="">Todos los veredictos</option>
         ${["PASS", "FAIL", "ABORTED", "ERROR", "NOT_EVALUATED"].map((verdict) => `<option value="${verdict}"${filters.verdict === verdict ? " selected" : ""}>${verdict}</option>`).join("")}
       </select>
     </section>
-    <div id="run-list"></div>`;
+    <div id="run-list" aria-live="polite"></div>`;
 
   renderRunCards(runs);
   document.getElementById("filter-q").addEventListener("input", (event) => {
@@ -202,8 +207,10 @@ function points(series, key) {
     .filter((point) => Number.isFinite(point.y));
 }
 
-function thresholdFor(run, name, scale = 1) {
-  const threshold = (run.thresholds || []).find((item) => item.name === name);
+function thresholdFor(run, id, name, scale = 1) {
+  const thresholds = run.thresholds || [];
+  const threshold = thresholds.find((item) => item.id === id) ||
+    thresholds.find((item) => item.name === name);
   if (!threshold || !Number.isFinite(threshold.limit) || threshold.limit <= 0) {
     return null;
   }
@@ -239,10 +246,14 @@ function diagnosisList(run) {
   if (!run.diagnosis || run.diagnosis.length === 0) {
     return `<p class="empty">Sin hallazgos.</p>`;
   }
-  return `<ul class="diagnosis">${run.diagnosis.map((finding) => `
-    <li class="severity ${escapeHTML(finding.severity)}">
-      <span>${escapeHTML(finding.severity)}</span>${escapeHTML(finding.message)}
-    </li>`).join("")}</ul>`;
+  const allowed = new Set(["critical", "warning", "info"]);
+  return `<ul class="diagnosis">${run.diagnosis.map((finding) => {
+    const sev = allowed.has(finding.severity) ? finding.severity : "info";
+    return `
+    <li class="severity-${sev}">
+      <span>${escapeHTML(sev)}</span>${escapeHTML(finding.message)}
+    </li>`;
+  }).join("")}</ul>`;
 }
 
 function scenarioTable(run) {
@@ -331,7 +342,7 @@ async function renderDetail(id) {
       ${open ? kpi("Descartes", formatNumber(run.open_loop?.dropped || 0, 0)) : ""}
       ${kpi("Bytes", formatBytes(run.global.transferred_bytes))}
     </section>
-    <section id="charts" class="charts-grid"></section>
+    <section id="charts" class="charts-grid" aria-label="Gráficos"></section>
     <h2>Umbrales</h2>
     ${thresholdTable(run)}
     <h2>Diagnóstico</h2>
@@ -350,7 +361,7 @@ async function renderDetail(id) {
     yLabel: "RPS",
     ariaLabel: "RPS en el tiempo",
     description: "RPS en el tiempo",
-    threshold: thresholdFor(run, "RPS promedio"),
+    threshold: thresholdFor(run, "min_rps", "RPS promedio"),
   })));
   charts.append(chartCard("Latencia", lineChart({
     series: [
@@ -362,7 +373,7 @@ async function renderDetail(id) {
     formatY: (value) => formatDuration(value),
     ariaLabel: "Latencia p95 y p99 en el tiempo",
     description: "Latencia p95 y p99 en el tiempo",
-    threshold: thresholdFor(run, "latencia p95"),
+    threshold: thresholdFor(run, "latency_p95", "latencia p95"),
   })));
   charts.append(chartCard("Errores", lineChart({
     series: [{ name: "error rate", points: series.map((point) => ({ x: point.t_ms / 1000, y: point.error_rate * 100 })) }],
@@ -371,7 +382,7 @@ async function renderDetail(id) {
     formatY: (value) => `${formatNumber(value, 2)}%`,
     ariaLabel: "Tasa de error en el tiempo",
     description: "Tasa de error en el tiempo",
-    threshold: thresholdFor(run, "tasa de error", 100),
+    threshold: thresholdFor(run, "error_rate", "tasa de error", 100),
   })));
 
   const cpu = points(series, "cpu_percent");
@@ -426,7 +437,8 @@ async function renderDetail(id) {
 }
 
 function comparisonSelect(id, runs, selected) {
-  return `<select id="${id}">
+  const label = id === "compare-a" ? "Corrida A" : "Corrida B";
+  return `<select id="${id}" aria-label="${label}">
     <option value="">Elegir corrida…</option>
     ${runs.map((run) => `<option value="${escapeHTML(run.run_id)}"${run.run_id === selected ? " selected" : ""}>${escapeHTML(run.name)} · ${escapeHTML(run.run_id)}</option>`).join("")}
   </select>`;
@@ -483,9 +495,9 @@ async function renderCompare(aId, bId) {
     <section class="filters">
       ${comparisonSelect("compare-a", runs, first)}
       ${comparisonSelect("compare-b", runs, second)}
-      <button id="refresh-runs" class="raw" type="button">Refrescar</button>
+      <button id="refresh-runs" class="raw" type="button" aria-label="Refrescar corridas">Refrescar</button>
     </section>
-    <div id="compare-result"></div>`;
+    <div id="compare-result" aria-live="polite"></div>`;
   bindRefresh();
 
   const update = () => {

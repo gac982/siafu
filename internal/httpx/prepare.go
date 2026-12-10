@@ -31,18 +31,6 @@ type ExtractSpec struct {
 	Path   string
 }
 
-// PreparedStep is immutable and shared by every virtual user.
-type PreparedStep struct {
-	Name    string
-	Method  string
-	URL     vars.Template
-	Headers map[string]vars.Template
-	Body    vars.Template
-	Expect  config.Expect
-	Extract map[string]ExtractSpec
-	WS      *PreparedWebSocket
-}
-
 // PreparedWebSocket is one compiled WebSocket action.
 type PreparedWebSocket struct {
 	Name         string
@@ -67,7 +55,21 @@ type Scenario struct {
 
 // Plan is the compiled form of the configuration.
 type Plan struct {
-	Scenarios []Scenario
+	Scenarios  []Scenario
+	sharedRefs []string
+}
+
+// EnvRefs returns the sorted environment variables referenced by the whole
+// plan, including target headers and global vars.
+func (p *Plan) EnvRefs() []string {
+	sets := make([][]string, 0, 1+len(p.Scenarios))
+	sets = append(sets, p.sharedRefs)
+	for _, scenario := range p.Scenarios {
+		for _, step := range scenario.Steps {
+			sets = append(sets, step.EnvRefs())
+		}
+	}
+	return mergeEnvRefs(sets...)
 }
 
 // Prepare compiles every template once, before the load starts.
@@ -77,7 +79,19 @@ func Prepare(cfg *config.Config) (*Plan, error) {
 		return nil, fmt.Errorf("target.headers: %w", err)
 	}
 
-	plan := &Plan{Scenarios: make([]Scenario, 0, len(cfg.Scenarios))}
+	sharedRefs := mapEnvRefs(targetHeaders)
+	globals := make([]vars.Template, 0, len(cfg.Vars))
+	for _, raw := range cfg.Vars {
+		tpl, err := vars.Compile(raw)
+		if err != nil {
+			// Engine.New reports the global var error with its name.
+			continue
+		}
+		globals = append(globals, tpl)
+	}
+	sharedRefs = mergeEnvRefs(sharedRefs, templateEnvRefs(globals...))
+
+	plan := &Plan{Scenarios: make([]Scenario, 0, len(cfg.Scenarios)), sharedRefs: sharedRefs}
 	for _, rawScenario := range cfg.Scenarios {
 		scenario := Scenario{Name: rawScenario.Name, Steps: make([]PreparedStep, 0, len(rawScenario.Steps))}
 		for _, rawStep := range rawScenario.Steps {
@@ -98,7 +112,7 @@ func prepareStep(raw config.Step, targetHeaders map[string]vars.Template) (Prepa
 		if err != nil {
 			return PreparedStep{}, err
 		}
-		return PreparedStep{Name: raw.Name, WS: ws}, nil
+		return PreparedStep{Name: raw.Name, WS: ws, driver: ws}, nil
 	}
 
 	urlTemplate, err := vars.Compile(raw.Request.URL)
@@ -125,13 +139,16 @@ func prepareStep(raw config.Step, targetHeaders map[string]vars.Template) (Prepa
 	}
 
 	return PreparedStep{
-		Name:    raw.Name,
-		Method:  raw.Request.Method,
-		URL:     urlTemplate,
-		Headers: merged,
-		Body:    bodyTemplate,
-		Expect:  raw.Expect,
-		Extract: extract,
+		Name: raw.Name,
+		driver: &httpDriver{
+			Method:       raw.Request.Method,
+			URL:          urlTemplate,
+			Headers:      merged,
+			Body:         bodyTemplate,
+			Expect:       raw.Expect,
+			Extract:      extract,
+			ExtractOrder: sortedExtractKeys(extract),
+		},
 	}, nil
 }
 

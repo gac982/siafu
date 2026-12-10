@@ -47,3 +47,22 @@ func TestEvaluateExposesLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateThresholdIDs(t *testing.T) {
+	p95 := config.Duration{Duration: 300 * time.Millisecond}
+	p99 := config.Duration{Duration: 500 * time.Millisecond}
+	errorRate := 0.01
+	minRPS := 10.0
+	results := Evaluate(config.Thresholds{
+		LatencyP95: &p95,
+		LatencyP99: &p99,
+		ErrorRate:  &errorRate,
+		MinRPS:     &minRPS,
+	}, metrics.Snapshot{})
+	want := []ThresholdID{ThresholdLatencyP95, ThresholdLatencyP99, ThresholdErrorRate, ThresholdMinRPS}
+	for i, result := range results {
+		if i >= len(want) || result.ID != want[i] {
+			t.Fatalf("result %d ID = %q; want %q", i, result.ID, want[i])
+		}
+	}
+}

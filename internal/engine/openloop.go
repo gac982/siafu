@@ -47,6 +47,7 @@ type openLoopWorker struct {
 
 func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches chan metrics.Batch, finalCh <-chan metrics.Snapshot, done chan<- Result) {
 	defer e.cancel()
+	defer func() { _ = e.transport.Close() }()
 
 	stageConfig := e.cfg.Load.OpenLoop.Stages
 	schedule := newRateSchedule(stageConfig)
@@ -54,26 +55,36 @@ func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches cha
 	if maxInFlight < 1 {
 		maxInFlight = 1
 	}
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
 
-	flusher := newFlusher(batches, e.cfg.Limits.MaxBatchSamples)
-	flushDone := make(chan struct{})
-	go func() {
-		defer close(flushDone)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				flusher.flush(ctx)
-			case <-ctx.Done():
-				return
-			case <-e.stopCh:
-				return
-			}
+	var inFlight, dropped, completed, requests int64
+	var peakInFlight int64
+	var stageRequests, stageFailed, stageDropped, stageIterations atomic.Int64
+	stageResults := make([]OpenLoopStage, 0, len(stageConfig))
+
+	recordStage := func(index int, duration time.Duration) {
+		if index < 0 || index >= len(stageConfig) {
+			return
 		}
-	}()
+		stageResults = append(stageResults, OpenLoopStage{
+			Index:      index,
+			Duration:   duration,
+			TargetRate: stageConfig[index].TargetRate,
+			Requests:   stageRequests.Load(),
+			Failed:     stageFailed.Load(),
+			Dropped:    stageDropped.Load(),
+			Iterations: stageIterations.Load(),
+		})
+		stageRequests.Store(0)
+		stageFailed.Store(0)
+		stageDropped.Store(0)
+		stageIterations.Store(0)
+	}
 
-	idle := make(chan *openLoopWorker, maxInFlight)
+	jobs := make(chan struct{})
+	var workerWG sync.WaitGroup
+	created := 0
 	for i := 0; i < maxInFlight; i++ {
 		client, err := httpx.NewClient(e.cfg.Target, e.transport, e.redactor)
 		if err != nil {
@@ -86,7 +97,29 @@ func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches cha
 		worker := newVU(i, scenario, client, e.globals, batches, e.opts.Logger, e.seed)
 		worker.cfg = e.cfg.Load
 		worker.maxBatch = e.cfg.Limits.MaxBatchSamples
-		idle <- &openLoopWorker{
+		created++
+		workerWG.Add(1)
+		go func(w *openLoopWorker, flusher *flusher) {
+			defer workerWG.Done()
+			defer flusher.flush(context.Background())
+			for range jobs {
+				if workerCtx.Err() != nil {
+					atomic.AddInt64(&inFlight, -1)
+					return
+				}
+				ok, stats := w.vu.runIteration(workerCtx, &w.scope, flusher)
+				atomic.AddInt64(&inFlight, -1)
+				if !ok {
+					return
+				}
+				flusher.flushIfDue(workerCtx, time.Now(), 100*time.Millisecond)
+				atomic.AddInt64(&completed, 1)
+				atomic.AddInt64(&requests, int64(stats.Requests))
+				stageRequests.Add(int64(stats.Requests))
+				stageFailed.Add(int64(stats.Failed))
+				stageIterations.Add(1)
+			}
+		}(&openLoopWorker{
 			vu: worker,
 			scope: vars.Scope{
 				VU:        i + 1,
@@ -95,70 +128,22 @@ func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches cha
 				Globals:   e.globals,
 				LookupEnv: os.LookupEnv,
 			},
-		}
+		}, newFlusher(batches, worker.maxBatch))
 	}
-	if len(idle) == 0 {
+	if created == 0 {
 		close(batches)
 		final := <-finalCh
 		done <- Result{Snapshot: final, Seed: e.seed, Err: errNoWorkers}
 		return
 	}
 
-	var workerWG sync.WaitGroup
-	var inFlight, dropped, completed, requests int64
-	var peakInFlight int64
-
-	var stageMu sync.Mutex
-	var stageRequests, stageFailed, stageDropped, stageIterations int64
-	stageResults := make([]OpenLoopStage, 0, len(stageConfig))
-	currentStage := 0
-
-	recordStage := func(index int, duration time.Duration) {
-		if index < 0 || index >= len(stageConfig) {
-			return
-		}
-		stageMu.Lock()
-		stageResults = append(stageResults, OpenLoopStage{
-			Index:      index,
-			Duration:   duration,
-			TargetRate: stageConfig[index].TargetRate,
-			Requests:   stageRequests,
-			Failed:     stageFailed,
-			Dropped:    stageDropped,
-			Iterations: stageIterations,
-		})
-		stageRequests, stageFailed, stageDropped, stageIterations = 0, 0, 0, 0
-		stageMu.Unlock()
-	}
-
-	addStats := func(stats iterationStats) {
-		stageMu.Lock()
-		stageRequests += int64(stats.Requests)
-		stageFailed += int64(stats.Failed)
-		stageIterations++
-		stageMu.Unlock()
-	}
-
-	dispatch := func(worker *openLoopWorker) {
-		current := atomic.AddInt64(&inFlight, 1)
-		if current > atomic.LoadInt64(&peakInFlight) {
-			atomic.StoreInt64(&peakInFlight, current)
-		}
-		workerWG.Add(1)
-		go func() {
-			defer workerWG.Done()
-			defer func() {
-				atomic.AddInt64(&inFlight, -1)
-				idle <- worker
-			}()
-			ok, stats := worker.vu.runIteration(ctx, &worker.scope, flusher)
-			if !ok {
+	updatePeak := func(value int64) {
+		for {
+			old := atomic.LoadInt64(&peakInFlight)
+			if value <= old || atomic.CompareAndSwapInt64(&peakInFlight, old, value) {
 				return
 			}
-			atomic.AddInt64(&completed, 1)
-			atomic.AddInt64(&requests, int64(stats.Requests))
-			addStats(stats)
-		}()
+		}
 	}
 
 	var acc rateAccumulator
@@ -166,6 +151,7 @@ func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches cha
 	defer ticker.Stop()
 	last := start
 	stageStart := start
+	currentStage := 0
 	aborted := false
 
 loop:
@@ -200,16 +186,18 @@ loop:
 			currentStage = stage
 		}
 
+		droppedTick := int64(0)
 		for n := acc.Add(rate, dt); n > 0; n-- {
 			select {
-			case worker := <-idle:
-				dispatch(worker)
+			case jobs <- struct{}{}:
+				updatePeak(atomic.AddInt64(&inFlight, 1))
 			default:
-				atomic.AddInt64(&dropped, 1)
-				stageMu.Lock()
-				stageDropped++
-				stageMu.Unlock()
+				droppedTick++
 			}
+		}
+		if droppedTick > 0 {
+			atomic.AddInt64(&dropped, droppedTick)
+			stageDropped.Add(droppedTick)
 		}
 
 		achieved := 0.0
@@ -231,19 +219,8 @@ loop:
 		)
 	}
 
-	e.setOpenStatus(
-		int(atomic.LoadInt64(&inFlight)),
-		maxInFlight,
-		int(atomic.LoadInt64(&peakInFlight)),
-		schedule.At(e.opts.Now().Sub(start)),
-		float64(atomic.LoadInt64(&completed))/maxSeconds(e.opts.Now().Sub(start).Seconds()),
-		atomic.LoadInt64(&dropped),
-		len(stageConfig),
-		len(stageConfig),
-		e.opts.Now().Sub(start),
-		schedule.Total(),
-		true,
-	)
+	cancelWorkers()
+	close(jobs)
 	waited := make(chan struct{})
 	go func() {
 		workerWG.Wait()
@@ -256,9 +233,6 @@ loop:
 		<-waited
 	}
 	recordStage(currentStage, e.opts.Now().Sub(stageStart))
-	e.Stop() // unblock the flusher without canceling a normal completion
-	<-flushDone
-	flusher.flush(context.Background())
 	close(batches)
 
 	final := <-finalCh
@@ -281,7 +255,7 @@ loop:
 	}
 
 	e.setOpenStatus(
-		int(atomic.LoadInt64(&inFlight)),
+		0,
 		maxInFlight,
 		int(atomic.LoadInt64(&peakInFlight)),
 		result.TargetRate,

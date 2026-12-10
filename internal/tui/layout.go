@@ -10,6 +10,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/gac982/siafu/internal/humanfmt"
 	"github.com/gac982/siafu/internal/metrics"
 
 	"github.com/gac982/siafu/internal/safetext"
@@ -25,9 +26,9 @@ func (m Model) dashboard(width, height int) string {
 
 	hostCards := []card{
 		{"CPU", fmt.Sprintf("%.0f%%", frame.Host.CPUPercent), "del generador"},
-		{"RAM", fmt.Sprintf("%s / %s", formatBytes(frame.Host.MemUsed), formatBytes(frame.Host.MemTotal)), fmt.Sprintf("%.0f%% usado", frame.Host.MemPercent)},
-		{"DISCO", fmt.Sprintf("%.0f%%", frame.Host.DiskUsedPercent), formatBytes(frame.Host.DiskFree) + " libres"},
-		{"RED", "↓ " + formatRate(frame.Host.NetRxBps), "↑ " + formatRate(frame.Host.NetTxBps)},
+		{"RAM", fmt.Sprintf("%s / %s", humanfmt.Bytes(frame.Host.MemUsed), humanfmt.Bytes(frame.Host.MemTotal)), fmt.Sprintf("%.0f%% usado", frame.Host.MemPercent)},
+		{"DISCO", fmt.Sprintf("%.0f%%", frame.Host.DiskUsedPercent), humanfmt.Bytes(frame.Host.DiskFree) + " libres"},
+		{"RED", "↓ " + humanfmt.Rate(frame.Host.NetRxBps), "↑ " + humanfmt.Rate(frame.Host.NetTxBps)},
 	}
 	loadCards := []card{
 		{"VUs", fmt.Sprintf("%d/%d", frame.VUsActive, frame.VUsTarget), fmt.Sprintf("pico %d", frame.VUsPeak)},
@@ -234,11 +235,4 @@ func checkRate(snapshot metrics.Snapshot) float64 {
 		return 100
 	}
 	return float64(snapshot.ChecksPassed) / float64(snapshot.ChecksTotal) * 100
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

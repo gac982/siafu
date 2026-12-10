@@ -20,5 +20,4 @@ var (
 	secondaryStyle = lipgloss.NewStyle().Foreground(Ash)
 	borderStyle    = lipgloss.NewStyle().Foreground(Ash)
 	accentStyle    = lipgloss.NewStyle().Foreground(Ember)
-	pageStyle      = lipgloss.NewStyle().Foreground(Bone).Background(Ink)
 )

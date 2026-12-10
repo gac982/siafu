@@ -150,3 +150,18 @@ func TestConcurrentRender(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRenderStaticDoesNotAllocate(t *testing.T) {
+	tpl, err := Compile("https://example.com/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, err := tpl.Render(Scope{}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Render(static) allocs = %v; want 0", allocs)
+	}
+}

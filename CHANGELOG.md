@@ -1,5 +1,66 @@
 # Changelog
 
+## v0.5.1 — 2026-12-10
+
+### Cambiado
+
+- Eliminados `baseOK`, `flusher.full`, `pageStyle` y los envoltorios `max`/`maxInt`; formateadores compartidos en `internal/humanfmt` (Fase 4).
+- Los avisos de `store.Warn` se muestran en el marco de la TUI en lugar de escribir a `stderr` durante AltScreen.
+- CI con `golangci-lint` v2.13 (`govet`, `ineffassign`) y `make web-smoke` en Ubuntu.
+- Cobertura de `orchestrator` al 83.4% y benchmarks de `Client.Do` y del rate schedule open-loop.
+- Web UI accesible (`aria-label`, `aria-live`, foco visible, `button.raw`) y búsqueda binaria en los tooltips de las gráficas.
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e`, `make vuln`, `tui-smoke` y `web-smoke` verdes.
+
+## v0.5.0 — 2026-12-10
+
+### Cambiado
+
+- `PreparedStep` ejecuta mediante un `Driver` de protocolo y una `Session` por VU; `Plan.EnvRefs` deriva los secretos de los pasos compilados (ARQ-01).
+- El menú interactivo se movió de `internal/cli` a `internal/menu`; `results.Filter` y `results.Compare` son compartidos por CLI, menú y web (ARQ-02).
+- `orchestrator` unifica Plain/TUI detrás de `Presenter` y un solo bucle de coordinación (ARQ-03).
+- Umbrales con `ThresholdID` estable y respaldo por nombre en la Web UI (ARQ-04).
+- Constantes de límites compartidas, `migrateRecord` para `RunRecord` y `flock` portable con build tags (ARQ-05).
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e`, `make vuln`, `tui-smoke` y `web-smoke` verdes.
+
+## v0.4.5 — 2026-12-10
+
+### Corregido
+
+- Redirecciones cross-origin y URLs absolutas dejan de reenviar cabeceras sensibles; se bloquea el downgrade HTTPS → HTTP (SEC-02).
+- `siafu serve` añade CSP, `X-Frame-Options`, `Referrer-Policy`, validación de `Host` loopback y timeouts completos (SEC-03).
+- Límites de lectura para configuración y CA; el store usa `os.OpenRoot`, tamaños máximos y no sigue symlinks (SEC-04).
+- `Engine` sin ticker por VU, ramp-down O(1) y pool open-loop persistente con drops agrupados (PERF-01).
+- Hot-path de `httpx`/`vars`: pool de chunks, decodificación JSON única, plantillas estáticas, `lazyJar` atómico y cuerpos vacíos sin allocación (PERF-02).
+- `logbuf`: rate-limit también para WARN y `Tail(n)` para la TUI (PERF-03).
+- Ventana de métricas fija de 5 s y corrección de `RPSRecent`/`RPSPeak` en los primeros segundos (PERF-04).
+- `Store.List` con lock compartido, directorios temporales únicos y `admission` reservando `analysis_budget_mb` (PERF-05).
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e`, `make vuln`, `tui-smoke` y `web-smoke` verdes.
+
+## v0.4.4 — 2026-12-10
+
+### Corregido
+
+- Cierre del transporte HTTP/3 y de conexiones idle en modo open-loop y en fallos de inicialización (BUG-01).
+- Conteo real de bytes leídos y detección de `body_too_large` al drenar por presupuesto de análisis (BUG-02).
+- Secretos de WebSocket incluidos en `EnvRefs`, redacción de URLs `ws/wss` y `Scrub` en logs (SEC-01).
+- Ciclo de vida WebSocket: conexión duplicada sin dial, clasificación de cancelación/timeout, cierre acotado y validaciones RFC 6455 (BUG-04).
+- Canales cerrados sin spin, reporte abortado conservado en la TUI y `Engine.Start` single-flight (BUG-03).
+- RPS de corridas abortadas, diagnóstico HTTP/2-3 y WebSocket, truncado ANSI, deltas negativos, `X` mayúscula y correcciones de la Web UI (BUG-05).
+- Saneado completo de secuencias ANSI y sin escrituras directas a `stderr` durante AltScreen (SEC-05).
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e` y `make vuln` verdes.
+
 ## v0.4.3 — 2026-12-06
 
 ### Cambiado

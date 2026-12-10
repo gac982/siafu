@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
-
 	"github.com/gac982/siafu/internal/admission"
 	"github.com/gac982/siafu/internal/config"
 	"github.com/gac982/siafu/internal/engine"
@@ -27,7 +25,6 @@ import (
 	"github.com/gac982/siafu/internal/report"
 	"github.com/gac982/siafu/internal/results"
 	"github.com/gac982/siafu/internal/sysmetrics"
-	"github.com/gac982/siafu/internal/tui"
 )
 
 // Options configures one orchestrated run.
@@ -115,123 +112,53 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (rep report.Repo
 	}
 
 	if plain {
-		return runPlain(runCtx, cfg, loadEngine, run, hostCh, host, &memoryExceeded, recorder, opts)
+		return runWithPresenter(runCtx, cfg, loadEngine, run, hostCh, host, logs, &memoryExceeded, recorder, newPlainPresenter(opts.Stdout), opts)
 	}
 	return runTUI(runCtx, cancel, cfg, loadEngine, run, hostCh, host, logs, &memoryExceeded, recorder, opts)
 }
 
-func runPlain(ctx context.Context, cfg *config.Config, loadEngine *engine.Engine, run *engine.Run, hostCh <-chan sysmetrics.Snapshot, host *sysmetrics.Accumulator, memoryExceeded *atomic.Bool, recorder *Recorder, opts Options) (report.Report, int) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-
-	var latest metrics.Snapshot
-	for {
-		select {
-		case snapshot, ok := <-run.Snapshots:
-			if ok {
-				latest = snapshot
-			}
-		case sample, ok := <-hostCh:
-			if ok {
-				host.Add(sample)
-				recorder.AddHost(sample)
-			}
-		case <-ticker.C:
-			status := loadEngine.Status()
-			if status.Mode == config.ModeOpen {
-				fmt.Fprintf(opts.Stdout, "[siafu] %s/%s · etapa %d/%d · target %.0f/s · achieved %.0f/s · in-flight %d · descartes %d · p95 %s · errores %.2f%%\n",
-					shortDuration(status.Elapsed), shortDuration(status.Planned),
-					status.Stage, status.Stages,
-					status.TargetRate, status.AchievedRate,
-					status.InFlight, status.Dropped,
-					shortDuration(latest.Latency.P95), latest.ErrorRate*100)
-			} else {
-				fmt.Fprintf(opts.Stdout, "[siafu] %s/%s · etapa %d/%d · VUs %d/%d · RPS %.1f · p95 %s · errores %.2f%%\n",
-					shortDuration(status.Elapsed), shortDuration(status.Planned),
-					status.Stage, status.Stages,
-					status.ActiveVUs, status.TargetVUs,
-					latest.RPSRecent, shortDuration(latest.Latency.P95), latest.ErrorRate*100)
-			}
-		case result := <-run.Done:
-			rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
-			_ = report.WriteText(opts.Stdout, rep)
-			return rep, rep.ExitCode()
-		case <-ctx.Done():
-			select {
-			case result := <-run.Done:
-				rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
-				_ = report.WriteText(opts.Stdout, rep)
-				return rep, abortCode(rep)
-			case <-time.After(2 * time.Second):
-				if memoryExceeded.Load() {
-					return report.Report{Verdict: report.VerdictError, MemoryExceeded: true}, 3
-				}
-				return report.Report{Verdict: report.VerdictAborted, Aborted: true}, 130
-			}
-		}
-	}
+func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, loadEngine *engine.Engine, run *engine.Run, hostCh <-chan sysmetrics.Snapshot, host *sysmetrics.Accumulator, logs *logbuf.Buffer, memoryExceeded *atomic.Bool, recorder *Recorder, opts Options) (report.Report, int) {
+	presenter := newTUIPresenter(ctx, cancel, loadEngine, opts.Stderr)
+	return runWithPresenter(ctx, cfg, loadEngine, run, hostCh, host, logs, memoryExceeded, recorder, presenter, opts)
 }
 
-func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, loadEngine *engine.Engine, run *engine.Run, hostCh <-chan sysmetrics.Snapshot, host *sysmetrics.Accumulator, logs *logbuf.Buffer, memoryExceeded *atomic.Bool, recorder *Recorder, opts Options) (report.Report, int) {
-	var finished atomic.Bool
-
-	model := tui.New(tui.Actions{
-		Stop: loadEngine.Stop,
-		Quit: func() {
-			if !finished.Load() {
-				cancel()
-			}
-		},
-	})
-	program := tea.NewProgram(model, tea.WithContext(ctx))
-
-	programDone := make(chan error, 1)
-	go func() {
-		_, err := program.Run()
-		programDone <- err
-	}()
-
+func runWithPresenter(ctx context.Context, cfg *config.Config, loadEngine *engine.Engine, run *engine.Run, hostCh <-chan sysmetrics.Snapshot, host *sysmetrics.Accumulator, logs *logbuf.Buffer, memoryExceeded *atomic.Bool, recorder *Recorder, presenter Presenter, opts Options) (report.Report, int) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
+	snapshots := run.Snapshots
+	hosts := hostCh
 	var latest metrics.Snapshot
 	var hostSnapshot sysmetrics.Snapshot
 	for {
 		select {
-		case snapshot, ok := <-run.Snapshots:
-			if ok {
-				latest = snapshot
+		case snapshot, ok := <-snapshots:
+			if !ok {
+				snapshots = nil
+				continue
 			}
-		case sample, ok := <-hostCh:
-			if ok {
-				hostSnapshot = sample
-				host.Add(sample)
-				recorder.AddHost(sample)
+			latest = snapshot
+		case sample, ok := <-hosts:
+			if !ok {
+				hosts = nil
+				continue
 			}
+			hostSnapshot = sample
+			host.Add(sample)
+			recorder.AddHost(sample)
 		case <-ticker.C:
-			program.Send(tui.FrameMsg{Frame: frameFrom(cfg, latest, hostSnapshot, logs, loadEngine.Status())})
+			presenter.OnFrame(frameFrom(cfg, latest, hostSnapshot, logs, loadEngine.Status()))
 		case result := <-run.Done:
-			finished.Store(true)
 			rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
-			program.Send(tui.ReportMsg{Report: rep})
-			select {
-			case err := <-programDone:
-				if err != nil {
-					fmt.Fprintln(opts.Stderr, err)
-					return rep, 3
-				}
-				return rep, rep.ExitCode()
-			case <-ctx.Done():
-				program.Quit()
-				<-programDone
-				return rep, abortCode(rep)
-			}
+			presenter.OnReport(rep)
+			return rep, presenter.Finish(ctx, rep)
 		case <-ctx.Done():
-			program.Quit()
-			<-programDone
+			presenter.Quit()
+			presenter.Wait()
 			select {
 			case result := <-run.Done:
 				rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
+				presenter.OnReport(rep)
 				return rep, abortCode(rep)
 			case <-time.After(2 * time.Second):
 				if memoryExceeded.Load() {
@@ -239,12 +166,14 @@ func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, 
 				}
 				return report.Report{Verdict: report.VerdictAborted, Aborted: true}, 130
 			}
-		case err := <-programDone:
+		case err := <-presenter.Done():
 			if err != nil {
 				fmt.Fprintln(opts.Stderr, err)
 			}
 			select {
-			case <-run.Done:
+			case result := <-run.Done:
+				rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
+				return rep, abortCode(rep)
 			case <-time.After(2 * time.Second):
 			}
 			if memoryExceeded.Load() {

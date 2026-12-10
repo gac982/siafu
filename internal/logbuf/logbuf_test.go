@@ -99,3 +99,41 @@ func TestPlainSanitizesTerminalControls(t *testing.T) {
 		t.Errorf("plain con controles: %q", out.String())
 	}
 }
+
+func TestRedactsURLsInLogs(t *testing.T) {
+	b := New(10)
+	b.SetRedactor(redact.New(nil))
+	b.Error(`dial "wss://user:pass@example.com/ws?token=hardcoded": boom`)
+
+	lines := b.Lines()
+	if len(lines) != 1 || strings.Contains(lines[0], "hardcoded") || strings.Contains(lines[0], "pass@") {
+		t.Fatalf("log line leaks WebSocket secrets: %+v", lines)
+	}
+	if !strings.Contains(lines[0], "***") && !strings.Contains(lines[0], "%2A%2A%2A") {
+		t.Errorf("log line does not contain a mask: %+v", lines)
+	}
+}
+
+func TestWarnRateLimit(t *testing.T) {
+	b := New(100)
+	for i := 0; i < 10; i++ {
+		b.Warn("boom")
+	}
+	if lines := b.Lines(); len(lines) != 5 {
+		t.Fatalf("warn lines = %d, want 5 per second", len(lines))
+	}
+}
+
+func TestTail(t *testing.T) {
+	b := New(10)
+	for _, msg := range []string{"one", "two", "three", "four"} {
+		b.Info(msg)
+	}
+	lines := b.Tail(2)
+	if len(lines) != 2 || !strings.Contains(lines[0], "three") || !strings.Contains(lines[1], "four") {
+		t.Fatalf("Tail(2) = %+v", lines)
+	}
+	if all := b.Tail(0); len(all) != 4 {
+		t.Fatalf("Tail(0) = %d lines; want 4", len(all))
+	}
+}

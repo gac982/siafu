@@ -29,7 +29,7 @@ func TestAssetsContainShell(t *testing.T) {
 	}
 
 	app := readAsset(t, fsys, "app.js")
-	for _, want := range []string{"/logo.png", "#/runs/", "#/compare", "lineChart", "renderDetail", "renderCompare", "comparisonTable", "Comparar…", "No evaluados", "NO EVALUADO", "refresh-runs", "Refrescar", "threshold.evaluated", "thresholdFor", "protocolSummary"} {
+	for _, want := range []string{"/logo.png", "#/runs/", "#/compare", "lineChart", "renderDetail", "renderCompare", "comparisonTable", "Comparar…", "No evaluados", "NO EVALUADO", "refresh-runs", "Refrescar", "threshold.evaluated", "thresholdFor", "protocolSummary", `aria-label="Buscar corridas"`, `aria-label="Filtrar por modo"`, `aria-label="Filtrar por veredicto"`, "Corrida A", "Corrida B", `aria-live="polite"`} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js missing %q", want)
 		}
@@ -44,6 +44,19 @@ func TestAssetsContainShell(t *testing.T) {
 	}
 	if !strings.Contains(charts, `"desc"`) {
 		t.Errorf("charts.js missing desc element")
+	}
+	if !strings.Contains(charts, "tooltipX + 8") {
+		t.Errorf("charts.js tooltip text is not positioned relative to tooltipX")
+	}
+	if !strings.Contains(charts, "nearestPoint") || !strings.Contains(charts, "while (lo < hi)") {
+		t.Errorf("charts.js is missing the binary nearest-point search")
+	}
+
+	style := readAsset(t, fsys, "style.css")
+	for _, want := range []string{"button.raw", ":focus-visible"} {
+		if !strings.Contains(style, want) {
+			t.Errorf("style.css missing %q", want)
+		}
 	}
 
 	for _, name := range []string{"logo.png", "mark.png", "favicon.png"} {

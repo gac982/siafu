@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gac982/siafu/internal/config"
@@ -24,6 +23,9 @@ type vuHandle struct {
 }
 
 // Engine runs one load test.
+// newTransport is replaceable from tests to assert cleanup paths.
+var newTransport = httpx.NewTransportWithIdle
+
 type Engine struct {
 	cfg       *config.Config
 	opts      Options
@@ -34,14 +36,13 @@ type Engine struct {
 	analysis  *httpx.AnalysisBudget
 	seed      int64
 
-	started  atomic.Bool
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	startOnce sync.Once
+	stopCh    chan struct{}
+	stopOnce  sync.Once
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 
-	runMu sync.Mutex
-	run   *Run
+	run *Run
 
 	statusMu sync.RWMutex
 	status   Status
@@ -73,10 +74,16 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 	if cfg.Load.Mode == config.ModeOpen {
 		maxConns = cfg.Load.OpenLoop.MaxInFlight
 	}
-	transport, err := httpx.NewTransportWithIdle(cfg.Target, maxConns, cfg.Limits.MaxIdleConns)
+	transport, err := newTransport(cfg.Target, maxConns, cfg.Limits.MaxIdleConns)
 	if err != nil {
 		return nil, fmt.Errorf("preparar transporte: %w", err)
 	}
+	success := false
+	defer func() {
+		if !success {
+			_ = transport.Close()
+		}
+	}()
 
 	globals := make(map[string]vars.Template, len(cfg.Vars))
 	for name, raw := range cfg.Vars {
@@ -87,8 +94,8 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 		globals[name] = tpl
 	}
 
-	secrets := make([]string, 0, len(cfg.EnvRefs()))
-	for _, name := range cfg.EnvRefs() {
+	secrets := make([]string, 0, len(plan.EnvRefs()))
+	for _, name := range plan.EnvRefs() {
 		if value := os.Getenv(name); value != "" {
 			secrets = append(secrets, value)
 		}
@@ -122,17 +129,19 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 		Stages:  len(cfg.Load.Stages),
 		Planned: planned,
 	}
+	success = true
 	return e, nil
 }
 
 // Start launches the run and returns its live channels. It is single-use.
 func (e *Engine) Start(ctx context.Context) *Run {
-	if !e.started.CompareAndSwap(false, true) {
-		e.runMu.Lock()
-		defer e.runMu.Unlock()
-		return e.run
-	}
+	e.startOnce.Do(func() {
+		e.run = e.start(ctx)
+	})
+	return e.run
+}
 
+func (e *Engine) start(ctx context.Context) *Run {
 	start := e.opts.Now()
 	runCtx, cancel := context.WithCancel(ctx)
 	e.cancel = cancel
@@ -161,9 +170,6 @@ func (e *Engine) Start(ctx context.Context) *Run {
 
 	doneCh := make(chan Result, 1)
 	run := &Run{Snapshots: public, Done: doneCh}
-	e.runMu.Lock()
-	e.run = run
-	e.runMu.Unlock()
 
 	if e.cfg.Load.Mode == config.ModeOpen {
 		go e.superviseOpen(runCtx, start, batches, finalCh, doneCh)
@@ -193,14 +199,31 @@ func (e *Engine) supervise(ctx context.Context, start time.Time, batches chan me
 	ticker := time.NewTicker(e.opts.TickEvery)
 	defer ticker.Stop()
 
-	active := make(map[int]*vuHandle, maxInt(1, e.cfg.Load.MaxVUs))
-	doneVU := make(chan int, maxInt(1, e.cfg.Load.MaxVUs+1))
+	active := make(map[int]*vuHandle, max(1, e.cfg.Load.MaxVUs))
+	queue := make([]int, 0, max(1, e.cfg.Load.MaxVUs))
+	doneVU := make(chan int, max(1, e.cfg.Load.MaxVUs+1))
+	working := 0
 	nextID := 0
 	peak := 0
 	aborted := false
 	stopping := false
 
 	for !stopping {
+	drain:
+		for {
+			select {
+			case id := <-doneVU:
+				if handle, ok := active[id]; ok {
+					if !handle.retiring {
+						working--
+					}
+					delete(active, id)
+				}
+			default:
+				break drain
+			}
+		}
+
 		elapsed := e.opts.Now().Sub(start)
 		if elapsed < 0 {
 			elapsed = 0
@@ -212,12 +235,12 @@ func (e *Engine) supervise(ctx context.Context, start time.Time, batches chan me
 		desired, stage, _ := sched.At(elapsed)
 		e.setStatus(len(active), desired, peak, nextID, stage, len(sched.spans), elapsed, sched.total, false)
 
-		working := countWorking(active)
 		for working < desired {
 			id := nextID
 			nextID++
 			handle := &vuHandle{retire: make(chan struct{})}
 			active[id] = handle
+			queue = append(queue, id)
 			working++
 			if len(active) > peak {
 				peak = len(active)
@@ -225,7 +248,7 @@ func (e *Engine) supervise(ctx context.Context, start time.Time, batches chan me
 			e.spawn(ctx, id, handle.retire, batches, doneVU)
 		}
 
-		retireSurplus(active, desired)
+		retireSurplusQueue(active, &queue, &working, desired)
 
 		select {
 		case <-ctx.Done():
@@ -235,7 +258,12 @@ func (e *Engine) supervise(ctx context.Context, start time.Time, batches chan me
 			aborted = true
 			stopping = true
 		case id := <-doneVU:
-			delete(active, id)
+			if handle, ok := active[id]; ok {
+				if !handle.retiring {
+					working--
+				}
+				delete(active, id)
+			}
 		case <-ticker.C:
 		}
 		if stopping {
@@ -270,31 +298,20 @@ func (e *Engine) supervise(ctx context.Context, start time.Time, batches chan me
 	done <- Result{Snapshot: final, Aborted: aborted, Seed: e.seed}
 }
 
-func countWorking(active map[int]*vuHandle) int {
-	working := 0
-	for _, handle := range active {
-		if !handle.retiring {
-			working++
+func retireSurplusQueue(active map[int]*vuHandle, queue *[]int, working *int, desired int) {
+	for *working > desired {
+		if len(*queue) == 0 {
+			return
 		}
-	}
-	return working
-}
-
-func retireSurplus(active map[int]*vuHandle, desired int) {
-	surplus := countWorking(active) - desired
-	if surplus <= 0 {
-		return
-	}
-	for _, handle := range active {
-		if handle.retiring {
+		id := (*queue)[0]
+		*queue = (*queue)[1:]
+		handle, ok := active[id]
+		if !ok || handle.retiring {
 			continue
 		}
 		close(handle.retire)
 		handle.retiring = true
-		surplus--
-		if surplus == 0 {
-			return
-		}
+		*working--
 	}
 }
 
@@ -338,11 +355,4 @@ func (e *Engine) setStatus(active, target, peak, spawned, stage, stages int, ela
 		Finishing:  finishing,
 	}
 	e.statusMu.Unlock()
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

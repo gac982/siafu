@@ -3,8 +3,12 @@
 
 package cli
 
-import "io"
+import (
+	"io"
+
+	"github.com/gac982/siafu/internal/menu"
+)
 
 func runMenu(in io.Reader, out, errOut io.Writer) int {
-	return runMenuUI(in, out, errOut)
+	return menu.Run(in, out, errOut)
 }

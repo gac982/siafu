@@ -35,3 +35,17 @@ func TestBidiStripped(t *testing.T) {
 		t.Errorf("bidi no eliminado: %q", got)
 	}
 }
+
+func TestLineStripsANSISequences(t *testing.T) {
+	got := Line("\x1b[31mred\x1b[0m")
+	if got != "red" {
+		t.Fatalf("Line() = %q; want red", got)
+	}
+}
+
+func TestMultilineStripsANSISequences(t *testing.T) {
+	got := Multiline("\x1b[31mred\x1b[0m\ttail")
+	if got != "red    tail" {
+		t.Fatalf("Multiline() = %q; want red    tail", got)
+	}
+}

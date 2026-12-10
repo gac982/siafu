@@ -7,15 +7,14 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"sync"
+	"sync/atomic"
 )
 
 // lazyJar implements http.CookieJar but only allocates the underlying
 // cookiejar.Jar when the target sets a cookie. Most load tests never use
 // cookies, so this removes per-VU state without changing session semantics.
 type lazyJar struct {
-	mu  sync.Mutex
-	jar *cookiejar.Jar
+	jar atomic.Pointer[cookiejar.Jar]
 }
 
 func newLazyJar() *lazyJar { return &lazyJar{} }
@@ -25,22 +24,22 @@ func (j *lazyJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		return
 	}
 
-	j.mu.Lock()
-	if j.jar == nil {
-		j.jar, _ = cookiejar.New(nil)
+	jar := j.jar.Load()
+	if jar == nil {
+		created, _ := cookiejar.New(nil)
+		if j.jar.CompareAndSwap(nil, created) {
+			jar = created
+		} else {
+			jar = j.jar.Load()
+		}
 	}
-	jar := j.jar
-	j.mu.Unlock()
-
 	if jar != nil {
 		jar.SetCookies(u, cookies)
 	}
 }
 
 func (j *lazyJar) Cookies(u *url.URL) []*http.Cookie {
-	j.mu.Lock()
-	jar := j.jar
-	j.mu.Unlock()
+	jar := j.jar.Load()
 	if jar == nil {
 		return nil
 	}
@@ -48,7 +47,5 @@ func (j *lazyJar) Cookies(u *url.URL) []*http.Cookie {
 }
 
 func (j *lazyJar) allocated() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.jar != nil
+	return j.jar.Load() != nil
 }

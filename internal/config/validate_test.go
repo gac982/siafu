@@ -311,3 +311,16 @@ func TestSummaryIncludesHTTPVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateCAFileTooLarge(t *testing.T) {
+	cfg := validConfig(t)
+	path := t.TempDir() + "/ca.pem"
+	if err := os.WriteFile(path, []byte(strings.Repeat("A", (1<<20)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Target.TLS.CAFile = path
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "límite") {
+		t.Fatalf("Validate() = %v; want the CA size limit", err)
+	}
+}

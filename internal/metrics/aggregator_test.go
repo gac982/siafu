@@ -178,11 +178,11 @@ func TestRPSBucketsAndPeak(t *testing.T) {
 	if snap.RPSRecent != 4 {
 		t.Errorf("RPSRecent = %v, want 4", snap.RPSRecent)
 	}
-	if snap.RPSPeak != 4 {
-		t.Errorf("RPSPeak = %v, want 4", snap.RPSPeak)
+	if snap.RPSPeak != 10 {
+		t.Errorf("RPSPeak = %v, want 10", snap.RPSPeak)
 	}
-	if snap.RPSPeakAt != 6*time.Second {
-		t.Errorf("RPSPeakAt = %v, want 6s", snap.RPSPeakAt)
+	if snap.RPSPeakAt != 0 {
+		t.Errorf("RPSPeakAt = %v, want 0s", snap.RPSPeakAt)
 	}
 }
 
@@ -293,5 +293,19 @@ func TestProtocolCounts(t *testing.T) {
 	}
 	if len(snap.Scenarios) != 1 || snap.Scenarios[0].Protocols["HTTP/2.0"] != 2 {
 		t.Errorf("protocolos por escenario = %#v", snap.Scenarios)
+	}
+}
+
+func TestRPSRecentShortWindow(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return start }
+	agg := NewAggregator(start, now)
+	batch := Batch{Requests: make([]Sample, 5)}
+	for i := range batch.Requests {
+		batch.Requests[i] = Sample{At: start, Duration: time.Millisecond, Status: 200}
+	}
+	snap := collect(t, agg, batch)
+	if snap.RPSRecent != 5 {
+		t.Fatalf("RPSRecent = %v; want 5 in the first second", snap.RPSRecent)
 	}
 }

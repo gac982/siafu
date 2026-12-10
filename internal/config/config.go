@@ -35,6 +35,16 @@ const (
 	HTTPVersion3    = "3"
 )
 
+// Safety and default limits shared by validation and admission.
+const (
+	MaxVUs                = 20000
+	MaxInFlight           = 20000
+	MaxMemoryBudgetMB     = 1024
+	DefaultMaxVUs         = 2000
+	DefaultMaxInFlight    = 1000
+	DefaultMemoryBudgetMB = 450
+)
+
 // TLSConfig controls certificate verification for the target.
 type TLSConfig struct {
 	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
