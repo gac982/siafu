@@ -54,6 +54,12 @@ func (c *Client) doWebSocket(ctx context.Context, step *PreparedWebSocket, scope
 func (c *Client) wsConnect(ctx context.Context, step *PreparedWebSocket, scope vars.Scope) Result {
 	start := time.Now()
 	res := Result{Protocol: "WebSocket"}
+	if existing := c.wsConns[step.Connection]; existing != nil {
+		res.Duration = time.Since(start)
+		res.ErrKind = ErrWebSocketProtocol
+		res.Err = fmt.Errorf("la conexión WebSocket %q ya existe", step.Connection)
+		return res
+	}
 
 	rawURL, err := step.URL.Render(scope)
 	if err != nil {
@@ -89,14 +95,8 @@ func (c *Client) wsConnect(ctx context.Context, step *PreparedWebSocket, scope v
 		res.Status = resp.StatusCode
 	}
 	if err != nil {
-		res.ErrKind = ErrWebSocketDial
+		res.ErrKind = classifyWSError(ctx, err, ErrWebSocketDial)
 		res.Err = c.sanitize(err)
-		return res
-	}
-	if existing := c.wsConns[step.Connection]; existing != nil {
-		_ = conn.CloseNow()
-		res.ErrKind = ErrWebSocketProtocol
-		res.Err = fmt.Errorf("la conexión WebSocket %q ya existe", step.Connection)
 		return res
 	}
 	conn.SetReadLimit(wsReadLimit)
@@ -184,17 +184,36 @@ func (c *Client) wsClose(ctx context.Context, step *PreparedWebSocket) Result {
 		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", step.Connection)
 		return res
 	}
-	ctx, cancel := c.wsContext(ctx, step)
-	defer cancel()
-	err := conn.Close(websocket.StatusCode(step.CloseCode), step.CloseReason)
 	delete(c.wsConns, step.Connection)
-	res.Duration = time.Since(start)
-	if err != nil {
-		_ = conn.CloseNow()
-		res.ErrKind = ErrWebSocketClosed
-		res.Err = c.sanitize(err)
+	closeCtx, cancel := c.wsContext(ctx, step)
+	defer cancel()
+
+	// coder/websocket.Close performs the RFC 6455 handshake with an internal
+	// five-second cap and does not accept a context. Run it aside so the step
+	// deadline bounds the virtual user; the goroutine still closes the socket
+	// when the library finishes.
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- conn.Close(websocket.StatusCode(step.CloseCode), step.CloseReason)
+	}()
+
+	select {
+	case err := <-closeDone:
+		res.Duration = time.Since(start)
+		if err != nil {
+			_ = conn.CloseNow()
+			res.ErrKind = classifyWSError(closeCtx, err, ErrWebSocketClosed)
+			res.Err = c.sanitize(err)
+			return res
+		}
+		res.Checks, res.CheckReason = evaluateWSDuration(step.Expect, res.Duration)
+		return res
+	case <-closeCtx.Done():
+		res.Duration = time.Since(start)
+		res.ErrKind = classifyWSError(closeCtx, closeCtx.Err(), ErrWebSocketTimeout)
+		res.Err = c.sanitize(closeCtx.Err())
+		return res
 	}
-	return res
 }
 
 func (c *Client) dropWSConn(name string) {

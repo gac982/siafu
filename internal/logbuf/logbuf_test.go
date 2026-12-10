@@ -99,3 +99,17 @@ func TestPlainSanitizesTerminalControls(t *testing.T) {
 		t.Errorf("plain con controles: %q", out.String())
 	}
 }
+
+func TestRedactsURLsInLogs(t *testing.T) {
+	b := New(10)
+	b.SetRedactor(redact.New(nil))
+	b.Error(`dial "wss://user:pass@example.com/ws?token=hardcoded": boom`)
+
+	lines := b.Lines()
+	if len(lines) != 1 || strings.Contains(lines[0], "hardcoded") || strings.Contains(lines[0], "pass@") {
+		t.Fatalf("log line leaks WebSocket secrets: %+v", lines)
+	}
+	if !strings.Contains(lines[0], "***") && !strings.Contains(lines[0], "%2A%2A%2A") {
+		t.Errorf("log line does not contain a mask: %+v", lines)
+	}
+}

@@ -336,6 +336,10 @@ func (v *validator) validateScenarios(c *Config) {
 					v.addf("%s.extract.%s: nombre inválido", stepField, key)
 					continue
 				}
+				if key == "VU" || key == "ITER" || key == "ENV" {
+					v.addf("%s.extract.%s: es un nombre reservado", stepField, key)
+					continue
+				}
 				if _, ok := c.Vars[key]; ok {
 					v.addf("%s.extract.%s: colisiona con una variable global", stepField, key)
 				}
@@ -472,9 +476,6 @@ func (v *validator) validateWebSocket(field string, ws WebSocketStep, available 
 		} else {
 			v.validateTemplate(field+".websocket.url", ws.URL, available)
 		}
-		if ws.Expect.MessageContains != "" {
-			v.addf("%s.websocket.expect.message_contains: solo se permite en receive", field)
-		}
 		v.validateHeaders(field+".websocket.headers", ws.Headers)
 		for name := range ws.Headers {
 			v.validateTemplate(field+".websocket.headers."+name, ws.Headers[name], available)
@@ -535,10 +536,15 @@ func (v *validator) validateWebSocket(field string, ws WebSocketStep, available 
 		if ws.CloseCode != 0 && (ws.CloseCode < 1000 || ws.CloseCode > 4999) {
 			v.addf("%s.websocket.close_code: debe estar entre 1000 y 4999", field)
 		}
-	} else if ws.CloseCode != 0 || ws.CloseReason != "" {
-		v.addf("%s.websocket.close_code: solo se permite en close", field)
-	}
-	if ws.CloseReason != "" && action != WSActionClose {
-		v.addf("%s.websocket.close_reason: solo se permite en close", field)
+		if len(ws.CloseReason) > 123 {
+			v.addf("%s.websocket.close_reason: no puede superar 123 bytes (RFC 6455)", field)
+		}
+	} else {
+		if ws.CloseCode != 0 {
+			v.addf("%s.websocket.close_code: solo se permite en close", field)
+		}
+		if ws.CloseReason != "" {
+			v.addf("%s.websocket.close_reason: solo se permite en close", field)
+		}
 	}
 }

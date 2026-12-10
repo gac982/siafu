@@ -103,7 +103,7 @@ func (b *Buffer) log(level, msg string) {
 
 func (b *Buffer) appendLocked(level, msg string) {
 	if b.redactor != nil {
-		msg = b.redactor.Message(msg)
+		msg = b.redactor.Scrub(msg)
 	}
 	line := safetext.Line(fmt.Sprintf("%s %-5s %s", time.Now().Format("15:04:05"), level, msg))
 
