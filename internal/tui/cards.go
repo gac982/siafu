@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type card struct {
@@ -93,23 +94,7 @@ func truncate(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= width {
-		return s
-	}
-	if width == 1 {
-		return "…"
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range s {
-		runeWidth := lipgloss.Width(string(r))
-		if used+runeWidth > width-1 {
-			break
-		}
-		b.WriteRune(r)
-		used += runeWidth
-	}
-	return b.String() + "…"
+	return ansi.Truncate(s, width, "…")
 }
 
 func formatDuration(d time.Duration) string {
@@ -121,24 +106,4 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%d:%02d:%02d", hours, minutes, seconds)
 	}
 	return fmt.Sprintf("%02d:%02d", minutes, seconds)
-}
-
-func formatBytes(value uint64) string {
-	const unit = 1024
-	if value < unit {
-		return fmt.Sprintf("%d B", value)
-	}
-	div, exp := uint64(unit), 0
-	for n := value / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	if exp >= len("KMGTPE") {
-		exp = len("KMGTPE") - 1
-	}
-	return fmt.Sprintf("%.1f %cB", float64(value)/float64(div), "KMGTPE"[exp])
-}
-
-func formatRate(value float64) string {
-	return formatBytes(uint64(value)) + "/s"
 }

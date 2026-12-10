@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/gac982/siafu/internal/config"
@@ -47,26 +46,7 @@ func newVU(id int, scenario httpx.Scenario, client *httpx.Client, globals map[st
 
 func (v *vu) run(ctx context.Context, retire <-chan struct{}) {
 	flusher := newFlusher(v.batches, v.maxBatch)
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				flusher.flush(ctx)
-			case <-stop:
-				return
-			}
-		}
-	}()
-	defer func() {
-		close(stop)
-		<-done
-		flusher.flush(context.Background())
-	}()
+	defer flusher.flush(context.Background())
 
 	scope := vars.Scope{
 		VU:        v.id + 1,
@@ -89,6 +69,7 @@ func (v *vu) run(ctx context.Context, retire <-chan struct{}) {
 		if !ok {
 			return
 		}
+		flusher.flushIfDue(ctx, time.Now(), 100*time.Millisecond)
 		if !v.think(ctx, retire) {
 			return
 		}
@@ -105,7 +86,7 @@ type iterationStats struct {
 // runIteration executes one full scenario iteration and reports whether the
 // context is still usable. It is shared by closed and open-loop modes.
 func (v *vu) runIteration(ctx context.Context, scope *vars.Scope, flusher *flusher) (bool, iterationStats) {
-	defer v.client.CloseWebSockets()
+	defer v.client.ResetIteration()
 	resetExtracted(scope)
 	stats := iterationStats{}
 	iterationFailed := false
@@ -144,7 +125,7 @@ func (v *vu) runIteration(ctx context.Context, scope *vars.Scope, flusher *flush
 		if result.ErrKind != "" {
 			break
 		}
-		if result.AnalysisSkipped && len(step.Extract) > 0 {
+		if result.AnalysisSkipped && step.Extracts() {
 			iterationFailed = true
 			break
 		}
@@ -213,50 +194,46 @@ func resetExtracted(scope *vars.Scope) {
 }
 
 type flusher struct {
-	mu         sync.Mutex
 	requests   []metrics.Sample
 	iterations []metrics.Iteration
 	out        chan<- metrics.Batch
 	maxSamples int
+	lastFlush  time.Time
 }
 
 func newFlusher(out chan<- metrics.Batch, maxSamples int) *flusher {
 	if maxSamples <= 0 {
 		maxSamples = 64
 	}
-	return &flusher{out: out, maxSamples: maxSamples}
+	return &flusher{out: out, maxSamples: maxSamples, lastFlush: time.Now()}
 }
 
 func (f *flusher) addSample(sample metrics.Sample) bool {
-	f.mu.Lock()
 	f.requests = append(f.requests, sample)
-	full := len(f.requests) >= f.maxSamples
-	f.mu.Unlock()
-	return full
-}
-
-func (f *flusher) full() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	return len(f.requests) >= f.maxSamples
 }
 
 func (f *flusher) addIteration(iteration metrics.Iteration) {
-	f.mu.Lock()
 	f.iterations = append(f.iterations, iteration)
-	f.mu.Unlock()
+}
+
+func (f *flusher) flushIfDue(ctx context.Context, now time.Time, interval time.Duration) {
+	if len(f.requests) == 0 && len(f.iterations) == 0 {
+		return
+	}
+	if len(f.requests) >= f.maxSamples || now.Sub(f.lastFlush) >= interval {
+		f.flush(ctx)
+	}
 }
 
 func (f *flusher) flush(ctx context.Context) {
-	f.mu.Lock()
 	if len(f.requests) == 0 && len(f.iterations) == 0 {
-		f.mu.Unlock()
 		return
 	}
 	batch := metrics.Batch{Requests: f.requests, Iterations: f.iterations}
 	f.requests = nil
 	f.iterations = nil
-	f.mu.Unlock()
+	f.lastFlush = time.Now()
 
 	select {
 	case f.out <- batch:

@@ -11,6 +11,16 @@ import (
 	"github.com/gac982/siafu/internal/metrics"
 )
 
+// ThresholdID is a stable identifier for a threshold in reports and the UI.
+type ThresholdID string
+
+const (
+	ThresholdLatencyP95 ThresholdID = "latency_p95"
+	ThresholdLatencyP99 ThresholdID = "latency_p99"
+	ThresholdErrorRate  ThresholdID = "error_rate"
+	ThresholdMinRPS     ThresholdID = "min_rps"
+)
+
 // Evaluate compares every configured threshold with the final snapshot.
 func Evaluate(thresholds config.Thresholds, snapshot metrics.Snapshot) []ThresholdResult {
 	var results []ThresholdResult
@@ -19,6 +29,7 @@ func Evaluate(thresholds config.Thresholds, snapshot metrics.Snapshot) []Thresho
 		expected := thresholds.LatencyP95.Value()
 		observed := snapshot.Latency.P95
 		results = append(results, ThresholdResult{
+			ID:        ThresholdLatencyP95,
 			Name:      "latencia p95",
 			Expected:  "≤ " + formatDuration(expected),
 			Observed:  formatDuration(observed),
@@ -32,6 +43,7 @@ func Evaluate(thresholds config.Thresholds, snapshot metrics.Snapshot) []Thresho
 		expected := thresholds.LatencyP99.Value()
 		observed := snapshot.Latency.P99
 		results = append(results, ThresholdResult{
+			ID:        ThresholdLatencyP99,
 			Name:      "latencia p99",
 			Expected:  "≤ " + formatDuration(expected),
 			Observed:  formatDuration(observed),
@@ -45,6 +57,7 @@ func Evaluate(thresholds config.Thresholds, snapshot metrics.Snapshot) []Thresho
 		expected := *thresholds.ErrorRate
 		observed := snapshot.ErrorRate
 		results = append(results, ThresholdResult{
+			ID:        ThresholdErrorRate,
 			Name:      "tasa de error",
 			Expected:  fmt.Sprintf("≤ %.2f%%", expected*100),
 			Observed:  fmt.Sprintf("%.2f%%", observed*100),
@@ -58,6 +71,7 @@ func Evaluate(thresholds config.Thresholds, snapshot metrics.Snapshot) []Thresho
 		expected := *thresholds.MinRPS
 		observed := snapshot.RPSAvg
 		results = append(results, ThresholdResult{
+			ID:        ThresholdMinRPS,
 			Name:      "RPS promedio",
 			Expected:  fmt.Sprintf("≥ %.1f", expected),
 			Observed:  fmt.Sprintf("%.1f", observed),

@@ -19,16 +19,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
-	maxScanLine = 1 << 20
-	indexFile   = "index.jsonl"
-	recordFile  = "run.json"
-	seriesFile  = "series.jsonl"
-	summaryFile = "summary.txt"
+	maxScanLine     = 1 << 20
+	maxRecordBytes  = 16 << 20
+	maxSummaryBytes = 4 << 20
+	maxSeriesBytes  = 16 << 20
+	indexFile       = "index.jsonl"
+	recordFile      = "run.json"
+	seriesFile      = "series.jsonl"
+	summaryFile     = "summary.txt"
 )
 
 var (
@@ -115,8 +116,8 @@ func (s *Store) Save(rec RunRecord, series []SeriesPoint, summary string) (RunRe
 	if _, err := os.Stat(finalDir); err == nil {
 		return rec, fmt.Errorf("la corrida %s ya existe", rec.RunID)
 	}
-	tmpDir := filepath.Join(s.Dir, "."+rec.RunID+".tmp")
-	if err := os.Mkdir(tmpDir, 0o700); err != nil {
+	tmpDir, err := os.MkdirTemp(s.Dir, "."+rec.RunID+".tmp-*")
+	if err != nil {
 		return rec, fmt.Errorf("crear directorio temporal: %w", err)
 	}
 	cleanup := true
@@ -171,6 +172,22 @@ func (s *Store) Save(rec RunRecord, series []SeriesPoint, summary string) (RunRe
 // List returns the index entries, rebuilding them from run directories if the
 // index is missing or corrupt.
 func (s *Store) List() ([]IndexEntry, error) {
+	if _, err := os.Stat(s.Dir); os.IsNotExist(err) {
+		return nil, nil
+	}
+	var entries []IndexEntry
+	err := s.withSharedLock(func() error {
+		var err error
+		entries, err = s.listLocked()
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (s *Store) listLocked() ([]IndexEntry, error) {
 	entries, err := s.readIndex()
 	if err == nil && len(entries) > 0 {
 		ids, idsErr := s.runIDs()
@@ -182,21 +199,44 @@ func (s *Store) List() ([]IndexEntry, error) {
 	return s.scan()
 }
 
+func (s *Store) readRunFile(id, name string, maxBytes int64) ([]byte, error) {
+	if !ValidID(id) {
+		return nil, fmt.Errorf("run id inválido: %q", id)
+	}
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	file, err := root.Open(filepath.Join(id, name))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s/%s supera el tamaño máximo permitido", id, name)
+	}
+	return data, nil
+}
+
 // Load reads one run record.
 func (s *Store) Load(id string) (RunRecord, error) {
 	if !ValidID(id) {
 		return RunRecord{}, fmt.Errorf("run id inválido: %q", id)
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir, id, recordFile))
+	data, err := s.readRunFile(id, recordFile, maxRecordBytes)
 	if err != nil {
 		return RunRecord{}, err
 	}
-	var rec RunRecord
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, fmt.Errorf("leer %s: %w", id, err)
-	}
-	if rec.SchemaVersion != SchemaVersion {
-		return rec, fmt.Errorf("schema_version %d no soportada (esperada %d)", rec.SchemaVersion, SchemaVersion)
+	rec, err := migrateRecord(data)
+	if err != nil {
+		return RunRecord{}, fmt.Errorf("leer %s: %w", id, err)
 	}
 	if rec.RunID != id {
 		return rec, fmt.Errorf("run.json pertenece a %q, no a %q", rec.RunID, id)
@@ -204,12 +244,31 @@ func (s *Store) Load(id string) (RunRecord, error) {
 	return rec, nil
 }
 
+func migrateRecord(raw []byte) (RunRecord, error) {
+	var header struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return RunRecord{}, err
+	}
+	switch header.SchemaVersion {
+	case SchemaVersion:
+		var rec RunRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return RunRecord{}, err
+		}
+		return rec, nil
+	default:
+		return RunRecord{}, fmt.Errorf("schema_version %d no soportada (esperada %d)", header.SchemaVersion, SchemaVersion)
+	}
+}
+
 // Summary reads the stored plain-text report of one run.
 func (s *Store) Summary(id string) (string, error) {
 	if !ValidID(id) {
 		return "", fmt.Errorf("run id inválido: %q", id)
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir, id, summaryFile))
+	data, err := s.readRunFile(id, summaryFile, maxSummaryBytes)
 	if err != nil {
 		return "", err
 	}
@@ -221,14 +280,13 @@ func (s *Store) Series(id string) ([]SeriesPoint, error) {
 	if !ValidID(id) {
 		return nil, fmt.Errorf("run id inválido: %q", id)
 	}
-	file, err := os.Open(filepath.Join(s.Dir, id, seriesFile))
+	data, err := s.readRunFile(id, seriesFile, maxSeriesBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
 
 	var points []SeriesPoint
-	scanner := newStoreScanner(file)
+	scanner := newStoreScanner(bytes.NewReader(data))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -256,7 +314,7 @@ func (s *Store) Prune(keep int) (int, error) {
 	}
 	removed := 0
 	err := s.withLock(func() error {
-		entries, err := s.List()
+		entries, err := s.listLocked()
 		if err != nil {
 			return err
 		}
@@ -346,22 +404,27 @@ func (s *Store) reindexLocked() error {
 }
 
 func (s *Store) withLock(fn func() error) error {
-	mutex, _ := storeLocks.LoadOrStore(s.Dir, &sync.Mutex{})
-	mu := mutex.(*sync.Mutex)
+	mutex, _ := storeLocks.LoadOrStore(s.Dir, &sync.RWMutex{})
+	mu := mutex.(*sync.RWMutex)
 	mu.Lock()
 	defer mu.Unlock()
-
-	file, err := os.OpenFile(filepath.Join(s.Dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("abrir lock: %w", err)
-	}
-	defer file.Close()
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
-		return fmt.Errorf("bloquear resultados: %w", err)
-	}
-	defer func() { _ = unix.Flock(int(file.Fd()), unix.LOCK_UN) }()
-	return fn()
+	return s.flock(lockExclusive, fn)
 }
+
+func (s *Store) withSharedLock(fn func() error) error {
+	mutex, _ := storeLocks.LoadOrStore(s.Dir, &sync.RWMutex{})
+	mu := mutex.(*sync.RWMutex)
+	mu.RLock()
+	defer mu.RUnlock()
+	return s.flock(lockShared, fn)
+}
+
+type lockMode int
+
+const (
+	lockExclusive lockMode = iota
+	lockShared
+)
 
 func (s *Store) newID(rec RunRecord) (string, error) {
 	slug := slugify(rec.Name)

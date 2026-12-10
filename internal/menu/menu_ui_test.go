@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"bytes"
@@ -127,7 +127,7 @@ func TestSettingsScreenChangesResultsDir(t *testing.T) {
 
 func TestRunMenuUsesUI(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := runMenu(strings.NewReader("q\n"), &out, &errOut)
+	code := Run(strings.NewReader("q\n"), &out, &errOut)
 	if code != 0 {
 		t.Fatalf("code = %d; quiero 0 (stderr: %s)", code, errOut.String())
 	}

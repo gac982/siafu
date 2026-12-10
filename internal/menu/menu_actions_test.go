@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"os"
@@ -86,16 +86,16 @@ func TestFilterEntries(t *testing.T) {
 		{RunID: "id2", Name: "api", Tag: "prod", Mode: "open", Verdict: "FAIL"},
 		{RunID: "id3", Name: "otra", Mode: "closed", Verdict: "ABORTED"},
 	}
-	if got := filterEntries(entries, "open", "FAIL", "api", 0); len(got) != 1 || got[0].RunID != "id2" {
+	if got := results.Filter(entries, results.Query{Mode: "open", Verdict: "FAIL", Text: "api"}); len(got) != 1 || got[0].RunID != "id2" {
 		t.Errorf("open/FAIL/api = %#v", got)
 	}
-	if got := filterEntries(entries, "", "", "smoke", 0); len(got) != 1 || got[0].RunID != "id1" {
+	if got := results.Filter(entries, results.Query{Text: "smoke"}); len(got) != 1 || got[0].RunID != "id1" {
 		t.Errorf("smoke = %#v", got)
 	}
-	if got := filterEntries(entries, "", "", "id3", 0); len(got) != 1 || got[0].RunID != "id3" {
+	if got := results.Filter(entries, results.Query{Text: "id3"}); len(got) != 1 || got[0].RunID != "id3" {
 		t.Errorf("id3 = %#v", got)
 	}
-	if got := filterEntries(entries, "", "", "", 1); len(got) != 1 || got[0].RunID != "id1" {
+	if got := results.Filter(entries, results.Query{Limit: 1}); len(got) != 1 || got[0].RunID != "id1" {
 		t.Errorf("limit 1 = %#v", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -18,19 +19,54 @@ import (
 
 // Server serves the results UI and API.
 type Server struct {
-	store  *results.Store
-	assets fs.FS
+	store        *results.Store
+	assets       fs.FS
+	loopbackOnly bool
+}
+
+// Option configures the results web server.
+type Option func(*Server)
+
+// LoopbackOnly rejects requests whose Host is not a loopback name or address.
+func LoopbackOnly(enabled bool) Option {
+	return func(s *Server) { s.loopbackOnly = enabled }
 }
 
 // NewServer creates a server for store and the given asset filesystem.
-func NewServer(store *results.Store, assets fs.FS) *Server {
-	return &Server{store: store, assets: assets}
+func NewServer(store *results.Store, assets fs.FS, opts ...Option) *Server {
+	s := &Server{store: store, assets: assets}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+func allowedLoopbackHost(hostHeader string) bool {
+	host := hostHeader
+	if h, _, err := net.SplitHostPort(hostHeader); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Handler returns the HTTP handler with manual routing.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", cspHeader)
+		if s.loopbackOnly && !allowedLoopbackHost(r.Host) {
+			http.Error(w, "host no permitido", http.StatusForbidden)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
 			return
@@ -100,19 +136,7 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 		offset = parsed
 	}
 
-	filtered := make([]results.IndexEntry, 0, len(entries))
-	for _, entry := range entries {
-		if mode != "" && !strings.EqualFold(entry.Mode, mode) {
-			continue
-		}
-		if verdict != "" && !strings.EqualFold(entry.Verdict, verdict) {
-			continue
-		}
-		if search != "" && !strings.Contains(strings.ToLower(entry.Name+" "+entry.Tag+" "+entry.RunID), strings.ToLower(search)) {
-			continue
-		}
-		filtered = append(filtered, entry)
-	}
+	filtered := results.Filter(entries, results.Query{Mode: mode, Verdict: verdict, Text: search})
 	if offset >= len(filtered) {
 		filtered = []results.IndexEntry{}
 	} else {

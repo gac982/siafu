@@ -16,12 +16,12 @@ const (
 	baseMemoryMB        = 32
 	perVUKiB            = 50
 	perInFlightKiB      = 55
-	absoluteMaxVUs      = 20_000
-	absoluteMaxInFlight = 20_000
-	absoluteMaxMB       = 1024
-	defaultBudgetMB     = 450
-	defaultMaxVUs       = 2_000
-	defaultMaxInFlight  = 1_000
+	absoluteMaxVUs      = config.MaxVUs
+	absoluteMaxInFlight = config.MaxInFlight
+	absoluteMaxMB       = config.MaxMemoryBudgetMB
+	defaultBudgetMB     = config.DefaultMemoryBudgetMB
+	defaultMaxVUs       = config.DefaultMaxVUs
+	defaultMaxInFlight  = config.DefaultMaxInFlight
 )
 
 // Violation is one configuration limit that was exceeded.
@@ -71,6 +71,11 @@ func Check(cfg *config.Config) error {
 	if budget <= 0 {
 		budget = defaultBudgetMB
 	}
+	analysis := cfg.Limits.AnalysisBudgetMB
+	effectiveBudget := budget
+	if analysis > 0 {
+		effectiveBudget = budget - analysis
+	}
 
 	var violations []Violation
 	budgetOK := budget <= absoluteMaxMB
@@ -81,6 +86,20 @@ func Check(cfg *config.Config) error {
 			Maximum:    absoluteMaxMB,
 			Unit:       "MiB",
 			Absolute:   true,
+		})
+	}
+
+	if analysis > 0 && analysis >= budget-baseMemoryMB {
+		maximum := budget - baseMemoryMB - 1
+		if maximum < 0 {
+			maximum = 0
+		}
+		violations = append(violations, Violation{
+			Field:      "limits.analysis_budget_mb",
+			Configured: analysis,
+			Maximum:    maximum,
+			Unit:       "MiB",
+			BudgetMB:   budget,
 		})
 	}
 
@@ -98,7 +117,7 @@ func Check(cfg *config.Config) error {
 				Absolute:   true,
 			})
 		} else if budgetOK {
-			maxAllowed := MaxInFlightForBudget(budget)
+			maxAllowed := MaxInFlightForBudget(effectiveBudget)
 			if maxInFlight > maxAllowed {
 				violations = append(violations, Violation{
 					Field:      "open_loop.max_in_flight",
@@ -123,7 +142,7 @@ func Check(cfg *config.Config) error {
 				Absolute:   true,
 			})
 		} else if budgetOK {
-			maxAllowed := MaxVUsForBudget(budget)
+			maxAllowed := MaxVUsForBudget(effectiveBudget)
 			if maxVUs > maxAllowed {
 				violations = append(violations, Violation{
 					Field:      "load.max_vus",

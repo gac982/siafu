@@ -121,7 +121,17 @@ func parseRef(content string) (Ref, error) {
 
 // Render expands the template using scope.
 func (t Template) Render(scope Scope) (string, error) {
+	switch len(t.parts) {
+	case 0:
+		return "", nil
+	case 1:
+		if t.parts[0].ref == nil {
+			return t.parts[0].text, nil
+		}
+		return t.parts[0].ref.resolve(scope)
+	}
 	var b strings.Builder
+	b.Grow(len(t.raw))
 	for _, p := range t.parts {
 		if p.ref == nil {
 			b.WriteString(p.text)

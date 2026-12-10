@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"bytes"
@@ -105,10 +105,14 @@ func TestUIHistoryCorruptRun(t *testing.T) {
 	deps.errOut = &errOut
 
 	m := openMain(t, newApp(deps), "Ver corridas anteriores")
-	if !strings.Contains(errOut.String(), "aviso:") {
-		t.Errorf("stderr = %q", errOut.String())
+	if errOut.Len() != 0 {
+		t.Errorf("stderr durante AltScreen = %q", errOut.String())
 	}
-	if view := m.View().Content; !strings.Contains(view, "buena") {
+	view := m.View().Content
+	if !strings.Contains(view, "aviso:") {
+		t.Errorf("la vista no muestra el aviso: %q", view)
+	}
+	if !strings.Contains(view, "buena") {
 		t.Errorf("vista = %q", view)
 	}
 }

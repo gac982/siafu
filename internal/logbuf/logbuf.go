@@ -77,15 +77,30 @@ func (b *Buffer) Lines() []string {
 	return out
 }
 
+// Tail returns a copy of the last n lines, or the whole buffer when n <= 0.
+func (b *Buffer) Tail(n int) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n <= 0 || n > b.size {
+		n = b.size
+	}
+	out := make([]string, 0, n)
+	start := b.size - n
+	for i := 0; i < n; i++ {
+		out = append(out, b.lines[(b.head+start+i)%b.capacity])
+	}
+	return out
+}
+
 func (b *Buffer) log(level, msg string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if level == "ERROR" {
+	if level == "ERROR" || level == "WARN" {
 		second := time.Now().Unix()
 		if second != b.second {
 			if b.dropped > 0 {
-				b.appendLocked("WARN", fmt.Sprintf("%d errores similares omitidos", b.dropped))
+				b.appendLocked("WARN", fmt.Sprintf("%d eventos similares omitidos", b.dropped))
 				b.dropped = 0
 			}
 			b.second = second
@@ -103,7 +118,7 @@ func (b *Buffer) log(level, msg string) {
 
 func (b *Buffer) appendLocked(level, msg string) {
 	if b.redactor != nil {
-		msg = b.redactor.Message(msg)
+		msg = b.redactor.Scrub(msg)
 	}
 	line := safetext.Line(fmt.Sprintf("%s %-5s %s", time.Now().Format("15:04:05"), level, msg))
 

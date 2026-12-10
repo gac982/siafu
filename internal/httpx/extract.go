@@ -12,15 +12,26 @@ import (
 	"strings"
 )
 
-func extractJSON(data []byte, path string) (string, error) {
+func decodeJSON(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return "", fmt.Errorf("JSON inválido: %w", err)
+		return nil, fmt.Errorf("JSON inválido: %w", err)
 	}
+	return value, nil
+}
 
+func extractJSON(data []byte, path string) (string, error) {
+	value, err := decodeJSON(data)
+	if err != nil {
+		return "", err
+	}
+	return extractJSONValue(value, path)
+}
+
+func extractJSONValue(value any, path string) (string, error) {
 	for _, segment := range strings.Split(path, ".") {
 		if segment == "" {
 			return "", fmt.Errorf("ruta JSON vacía")

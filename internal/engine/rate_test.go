@@ -70,3 +70,14 @@ func TestRateAccumulatorNoBurst(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkOpenLoopRateSchedule(b *testing.B) {
+	schedule := newRateSchedule([]config.RateStage{
+		{Duration: config.Duration{Duration: 10 * time.Second}, TargetRate: 1000},
+		{Duration: config.Duration{Duration: 10 * time.Second}, TargetRate: 5000},
+	})
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = schedule.At(time.Duration(i%20000) * time.Millisecond)
+	}
+}

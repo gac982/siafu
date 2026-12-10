@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"os"
@@ -222,7 +222,7 @@ func TestUITwoRuns(t *testing.T) {
 	m = updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}) // result -> home
 
 	m = openMain(t, m, "Ejecutar una prueba")
-	m = updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEnter})
+	updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	if calls != 2 {
 		t.Errorf("corridas ejecutadas = %d; quiero 2", calls)

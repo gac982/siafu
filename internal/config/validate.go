@@ -64,7 +64,6 @@ func (v *validator) validateRoot(c *Config) {
 }
 
 func (v *validator) validateTarget(t Target, varsMap map[string]string) {
-	baseOK := false
 	if t.BaseURL == "" {
 		v.addf("target.base_url: es obligatorio")
 	} else if strings.Contains(t.BaseURL, "${") {
@@ -77,10 +76,7 @@ func (v *validator) validateTarget(t Target, varsMap map[string]string) {
 		v.addf("target.base_url: falta el host")
 	} else if u.RawQuery != "" || u.Fragment != "" {
 		v.addf("target.base_url: no puede incluir query ni fragmento")
-	} else {
-		baseOK = true
 	}
-	_ = baseOK
 
 	if d := t.Timeout.Value(); d < time.Second || d > 300*time.Second {
 		v.addf("target.timeout: debe estar entre 1s y 300s (recibido %s)", d)
@@ -113,8 +109,14 @@ func (v *validator) validateTarget(t Target, varsMap map[string]string) {
 	v.validateCAFile(t.TLS.CAFile)
 }
 
+const MaxCAFileBytes = 1 << 20
+
 func (v *validator) validateCAFile(path string) {
 	if path == "" {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > MaxCAFileBytes {
+		v.addf("target.tls.ca_file: supera el límite de %d MiB", MaxCAFileBytes>>20)
 		return
 	}
 	data, err := os.ReadFile(path)
@@ -138,8 +140,8 @@ func (v *validator) validateLoad(l LoadConfig) {
 		v.addf("load.mode: debe ser closed u open (recibido %q)", l.Mode)
 	}
 
-	if l.MaxVUs < 1 || l.MaxVUs > 20000 {
-		v.addf("load.max_vus: debe estar entre 1 y 20000 (recibido %d)", l.MaxVUs)
+	if l.MaxVUs < 1 || l.MaxVUs > MaxVUs {
+		v.addf("load.max_vus: debe estar entre 1 y %d (recibido %d)", MaxVUs, l.MaxVUs)
 	}
 
 	if l.ThinkTime.Min.Value() < 0 {
@@ -211,8 +213,8 @@ func (v *validator) validateOpenStages(o OpenLoopConfig) {
 	if total > 6*time.Hour {
 		v.addf("load.open_loop.stages: la duración total no puede superar 6h")
 	}
-	if o.MaxInFlight < 1 || o.MaxInFlight > 20000 {
-		v.addf("load.open_loop.max_in_flight: debe estar entre 1 y 20000 (recibido %d)", o.MaxInFlight)
+	if o.MaxInFlight < 1 || o.MaxInFlight > MaxInFlight {
+		v.addf("load.open_loop.max_in_flight: debe estar entre 1 y %d (recibido %d)", MaxInFlight, o.MaxInFlight)
 	}
 	if o.OnOverload != OverloadDrop {
 		v.addf("load.open_loop.on_overload: solo se admite %q", OverloadDrop)
@@ -336,6 +338,10 @@ func (v *validator) validateScenarios(c *Config) {
 					v.addf("%s.extract.%s: nombre inválido", stepField, key)
 					continue
 				}
+				if key == "VU" || key == "ITER" || key == "ENV" {
+					v.addf("%s.extract.%s: es un nombre reservado", stepField, key)
+					continue
+				}
 				if _, ok := c.Vars[key]; ok {
 					v.addf("%s.extract.%s: colisiona con una variable global", stepField, key)
 				}
@@ -378,8 +384,8 @@ func (v *validator) validateTemplate(field, raw string, available map[string]boo
 }
 
 func (v *validator) validateLimits(l Limits) {
-	if l.MemoryBudgetMB < 1 || l.MemoryBudgetMB > 1024 {
-		v.addf("limits.memory_budget_mb: debe estar entre 1 y 1024")
+	if l.MemoryBudgetMB < 1 || l.MemoryBudgetMB > MaxMemoryBudgetMB {
+		v.addf("limits.memory_budget_mb: debe estar entre 1 y %d", MaxMemoryBudgetMB)
 	}
 	if l.WarnAtPercent < 50 || l.WarnAtPercent > 95 {
 		v.addf("limits.warn_at_percent: debe estar entre 50 y 95")
@@ -472,9 +478,6 @@ func (v *validator) validateWebSocket(field string, ws WebSocketStep, available 
 		} else {
 			v.validateTemplate(field+".websocket.url", ws.URL, available)
 		}
-		if ws.Expect.MessageContains != "" {
-			v.addf("%s.websocket.expect.message_contains: solo se permite en receive", field)
-		}
 		v.validateHeaders(field+".websocket.headers", ws.Headers)
 		for name := range ws.Headers {
 			v.validateTemplate(field+".websocket.headers."+name, ws.Headers[name], available)
@@ -535,10 +538,15 @@ func (v *validator) validateWebSocket(field string, ws WebSocketStep, available 
 		if ws.CloseCode != 0 && (ws.CloseCode < 1000 || ws.CloseCode > 4999) {
 			v.addf("%s.websocket.close_code: debe estar entre 1000 y 4999", field)
 		}
-	} else if ws.CloseCode != 0 || ws.CloseReason != "" {
-		v.addf("%s.websocket.close_code: solo se permite en close", field)
-	}
-	if ws.CloseReason != "" && action != WSActionClose {
-		v.addf("%s.websocket.close_reason: solo se permite en close", field)
+		if len(ws.CloseReason) > 123 {
+			v.addf("%s.websocket.close_reason: no puede superar 123 bytes (RFC 6455)", field)
+		}
+	} else {
+		if ws.CloseCode != 0 {
+			v.addf("%s.websocket.close_code: solo se permite en close", field)
+		}
+		if ws.CloseReason != "" {
+			v.addf("%s.websocket.close_reason: solo se permite en close", field)
+		}
 	}
 }

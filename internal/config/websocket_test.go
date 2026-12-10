@@ -137,3 +137,49 @@ func TestWebSocketValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestWebSocketMessageContainsReportedOnce(t *testing.T) {
+	cfg := webSocketConfig(t)
+	cfg.Scenarios[0].Steps[0].WebSocket.Expect.MessageContains = "x"
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate() = nil; want message_contains error on connect")
+	}
+	if got := strings.Count(err.Error(), "message_contains"); got != 1 {
+		t.Fatalf("message_contains reported %d times; want 1 (%v)", got, err)
+	}
+}
+
+func TestWebSocketCloseReasonOnlyDoesNotReportCloseCode(t *testing.T) {
+	cfg := webSocketConfig(t)
+	cfg.Scenarios[0].Steps[1].WebSocket.CloseReason = "bye"
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "close_reason") {
+		t.Fatalf("Validate() = %v; want close_reason error", err)
+	}
+	if strings.Contains(err.Error(), "close_code") {
+		t.Fatalf("Validate() reports a false close_code error: %v", err)
+	}
+}
+
+func TestWebSocketCloseReasonLength(t *testing.T) {
+	cfg := webSocketConfig(t)
+	cfg.Scenarios[0].Steps[3].WebSocket.CloseReason = strings.Repeat("x", 124)
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "123") {
+		t.Fatalf("Validate() = %v; want the RFC 6455 close_reason limit", err)
+	}
+}
+
+func TestWebSocketReservedExtractNames(t *testing.T) {
+	for _, name := range []string{"VU", "ITER", "ENV"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig(t)
+			cfg.Scenarios[0].Steps[0].Extract = map[string]string{name: "header:X-Test"}
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), "reservado") {
+				t.Fatalf("Validate() = %v; want reserved extract name error", err)
+			}
+		})
+	}
+}

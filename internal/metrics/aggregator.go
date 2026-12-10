@@ -35,7 +35,7 @@ type bucket struct {
 	protocols        map[string]int64
 	errors           map[string]int64
 	checkFailures    map[checkKey]int64
-	perSecond        map[int64]int64
+	perSecond        window5
 	peak             float64
 	peakAt           time.Duration
 }
@@ -48,18 +48,73 @@ func newBucket() *bucket {
 		protocols:     map[string]int64{},
 		errors:        map[string]int64{},
 		checkFailures: map[checkKey]int64{},
-		perSecond:     map[int64]int64{},
 	}
 }
 
-func (b *bucket) updatePeak(second int64) {
-	sum := int64(0)
-	for s := second - 4; s <= second; s++ {
-		if s >= 0 {
-			sum += b.perSecond[s]
+type window5 struct {
+	lastSec int64
+	counts  [5]int64
+	init    bool
+}
+
+func (w *window5) add(sec int64) int64 {
+	if !w.init {
+		w.init = true
+		w.lastSec = sec
+		w.counts[sec%5] = 1
+		return 1
+	}
+	if sec > w.lastSec {
+		shift := sec - w.lastSec
+		if shift >= 5 {
+			w.counts = [5]int64{}
+		} else {
+			for s := w.lastSec + 1; s <= sec; s++ {
+				w.counts[s%5] = 0
+			}
+		}
+		w.lastSec = sec
+	} else if w.lastSec-sec >= 5 {
+		return w.sum()
+	}
+	w.counts[sec%5]++
+	return w.sum()
+}
+
+func (w *window5) sum() int64 {
+	return w.counts[0] + w.counts[1] + w.counts[2] + w.counts[3] + w.counts[4]
+}
+
+func (w *window5) sumAt(sec int64) int64 {
+	if !w.init || sec-w.lastSec >= 5 {
+		return 0
+	}
+	start := sec - 4
+	if start < 0 {
+		start = 0
+	}
+	var total int64
+	for s := start; s <= sec; s++ {
+		if s <= w.lastSec && w.lastSec-s < 5 {
+			total += w.counts[s%5]
 		}
 	}
-	rps := float64(sum) / 5
+	return total
+}
+
+func windowDivisor(second int64) float64 {
+	width := second + 1
+	if width > 5 {
+		width = 5
+	}
+	if width < 1 {
+		width = 1
+	}
+	return float64(width)
+}
+
+func (b *bucket) updatePeak(second int64) {
+	rps := float64(b.perSecond.sumAt(second)) / windowDivisor(second)
 	if rps > b.peak {
 		b.peak = rps
 		start := second - 4
@@ -68,16 +123,6 @@ func (b *bucket) updatePeak(second int64) {
 		}
 		b.peakAt = time.Duration(start) * time.Second
 	}
-}
-
-func windowCount(counts map[int64]int64, second int64) int64 {
-	sum := int64(0)
-	for s := second - 4; s <= second; s++ {
-		if s >= 0 {
-			sum += counts[s]
-		}
-	}
-	return sum
 }
 
 // Aggregator owns all metric state behind a single goroutine.
@@ -208,9 +253,9 @@ func (a *Aggregator) addSample(sample Sample) {
 	if second < 0 {
 		second = 0
 	}
-	a.global.perSecond[second]++
+	a.global.perSecond.add(second)
 	a.global.updatePeak(second)
-	b.perSecond[second]++
+	b.perSecond.add(second)
 	b.updatePeak(second)
 }
 
@@ -240,7 +285,7 @@ func (a *Aggregator) snapshot() Snapshot {
 		Total:             a.global.total,
 		Failed:            a.global.failed,
 		Canceled:          a.global.canceled,
-		RPSRecent:         float64(windowCount(a.global.perSecond, second)) / 5,
+		RPSRecent:         float64(a.global.perSecond.sumAt(second)) / windowDivisor(second),
 		RPSPeak:           a.global.peak,
 		RPSPeakAt:         a.global.peakAt,
 		Latency:           percentiles(a.global.hist),

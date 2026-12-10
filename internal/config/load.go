@@ -73,6 +73,14 @@ func (c *Config) EnvRefs() []string {
 	}
 	for _, scenario := range c.Scenarios {
 		for _, step := range scenario.Steps {
+			if step.WebSocket != nil {
+				add(step.WebSocket.URL)
+				add(step.WebSocket.Text)
+				for _, value := range step.WebSocket.Headers {
+					add(value)
+				}
+				continue
+			}
 			add(step.Request.URL)
 			add(step.Request.Body)
 			for _, value := range step.Request.Headers {

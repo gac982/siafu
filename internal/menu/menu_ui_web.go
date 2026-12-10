@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -94,7 +96,6 @@ func (s *webScreen) open() {
 	}
 	if err := s.deps.openBrowser(s.url); err != nil {
 		s.browserErr = err
-		fmt.Fprintf(s.deps.errOut, "no se pudo abrir el navegador: %v\nAbre %s manualmente.\n", err, s.url)
 		return
 	}
 	s.browserErr = nil
@@ -129,11 +130,12 @@ func (s *webScreen) View(width, height int) string {
 	return b.String()
 }
 
-func defaultStartServer(addr, dir string) (string, func(), error) {
+func defaultStartServer(deps *menuDeps, addr, dir string) (string, func(), error) {
 	store, err := results.OpenStore(dir)
 	if err != nil {
 		return "", nil, err
 	}
+	deps.attachWarnings(store)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", nil, err
@@ -141,7 +143,36 @@ func defaultStartServer(addr, dir string) (string, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	url := "http://" + listener.Addr().String()
 	go func() {
-		_ = serveListenerWithReady(ctx, listener, web.NewServer(store, web.AssetsFS()).Handler(), io.Discard, store.Dir, nil)
+		_ = serveListener(ctx, listener, web.NewServer(store, web.AssetsFS(), web.LoopbackOnly(true)).Handler())
 	}()
 	return url, cancel, nil
+}
+
+func serveListener(ctx context.Context, listener net.Listener, handler http.Handler) error {
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-serveCtx.Done()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
+	err := server.Serve(listener)
+	cancel()
+	<-done
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }

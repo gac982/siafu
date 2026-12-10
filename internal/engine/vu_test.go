@@ -268,12 +268,10 @@ func TestVUThinkTimeRespected(t *testing.T) {
 func TestFlusherFlushesAtSampleLimit(t *testing.T) {
 	out := make(chan metrics.Batch, 1)
 	f := newFlusher(out, 2)
-	f.addSample(metrics.Sample{Step: "one"})
-	if f.full() {
+	if f.addSample(metrics.Sample{Step: "one"}) {
 		t.Fatal("flusher full after one sample")
 	}
-	f.addSample(metrics.Sample{Step: "two"})
-	if !f.full() {
+	if !f.addSample(metrics.Sample{Step: "two"}) {
 		t.Fatal("flusher not full after two samples")
 	}
 	f.flush(context.Background())

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"fmt"
@@ -432,13 +432,17 @@ func (s *runResultScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			store, err := results.OpenStore(s.resultsDir)
 			if err != nil {
 				s.storeErr = err
-			} else if entries, err := store.List(); err != nil {
-				s.storeErr = err
 			} else {
-				for _, entry := range entries {
-					if !entry.CreatedAt.Before(s.started) {
-						s.verdict = verdictLabel(entry.Verdict)
-						break
+				s.deps.attachWarnings(store)
+				entries, err := store.List()
+				if err != nil {
+					s.storeErr = err
+				} else {
+					for _, entry := range entries {
+						if !entry.CreatedAt.Before(s.started) {
+							s.verdict = verdictLabel(entry.Verdict)
+							break
+						}
 					}
 				}
 			}

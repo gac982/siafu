@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/gac982/siafu/internal/humanfmt"
 	"github.com/gac982/siafu/internal/results"
 	"github.com/gac982/siafu/internal/tui"
 
@@ -41,7 +41,7 @@ func (s *historyScreen) Title() string { return "Historial" }
 
 func (s *historyScreen) reload() {
 	s.status = ""
-	store, err := openRunsStore(s.deps.resultsDir, s.deps.errOut)
+	store, err := openRunsStore(s.deps, s.deps.resultsDir)
 	if err != nil {
 		s.err = err
 		s.entries = nil
@@ -55,7 +55,11 @@ func (s *historyScreen) reload() {
 	}
 	s.err = nil
 	s.all = len(entries)
-	s.entries = filterEntries(entries, s.filters.mode, s.filters.verdict, s.filters.query, 0)
+	s.entries = results.Filter(entries, results.Query{
+		Mode:    s.filters.mode,
+		Verdict: s.filters.verdict,
+		Text:    s.filters.query,
+	})
 	if s.page >= s.pages() {
 		s.page = s.pages() - 1
 	}
@@ -192,7 +196,7 @@ func (s *historyScreen) View(width, height int) string {
 			entry.CreatedAt.Local().Format("2006-01-02 15:04"),
 			verdictLabel(entry.Verdict),
 			modeLabel(entry.Mode),
-			formatMS(entry.P95MS),
+			humanfmt.Millis(entry.P95MS),
 			safetext.Line(entry.Name),
 		)
 		b.WriteString(markerStyle.Render(marker) + style.Render(line))
@@ -359,15 +363,11 @@ type historyDetailScreen struct {
 
 func newHistoryDetailScreen(deps *menuDeps, id string) *historyDetailScreen {
 	text := ""
-	store, err := openRunsStore(deps.resultsDir, deps.errOut)
+	store, err := openRunsStore(deps, deps.resultsDir)
 	if err != nil {
 		text = err.Error()
-	} else if summary, err := store.Summary(id); err == nil {
-		text = summary
 	} else {
-		var buf bytes.Buffer
-		runRunsShow([]string{id, "--results-dir", deps.resultsDir}, &buf, &buf)
-		text = buf.String()
+		text = runDetailText(store, id)
 	}
 	return &historyDetailScreen{title: "Detalle", text: safetext.Multiline(text)}
 }
@@ -460,9 +460,25 @@ func (s *historyCompareScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return s, nil
 		}
 		s.b = s.runs[s.cursor]
-		var buf bytes.Buffer
-		runRunsCompare([]string{s.a.RunID, s.b.RunID, "--results-dir", s.deps.resultsDir}, &buf, &buf)
-		s.text = safetext.Multiline(buf.String())
+		store, err := openRunsStore(s.deps, s.deps.resultsDir)
+		if err != nil {
+			s.text = safetext.Multiline(err.Error())
+			s.done = true
+			return s, nil
+		}
+		first, err := store.Load(s.a.RunID)
+		if err != nil {
+			s.text = safetext.Multiline(err.Error())
+			s.done = true
+			return s, nil
+		}
+		second, err := store.Load(s.b.RunID)
+		if err != nil {
+			s.text = safetext.Multiline(err.Error())
+			s.done = true
+			return s, nil
+		}
+		s.text = safetext.Multiline(comparisonText(results.Compare(first, second)))
 		s.done = true
 		return s, nil
 	}

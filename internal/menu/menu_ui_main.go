@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	tea "charm.land/bubbletea/v2"
@@ -82,7 +82,7 @@ func (s *mainScreen) View(width, height int) string {
 		s.list.View(width),
 	)
 	if width >= 64 && height >= 24 {
-		return lipgloss.JoinHorizontal(lipgloss.Center, tui.LogoMark(true), "  ", body)
+		return lipgloss.JoinHorizontal(lipgloss.Center, tui.LogoMark(tui.ColorEnabled()), "  ", body)
 	}
 	return body
 }

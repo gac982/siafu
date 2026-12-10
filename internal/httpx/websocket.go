@@ -32,169 +32,202 @@ func (c *Client) CloseWebSockets() {
 	}
 }
 
-func (c *Client) doWebSocket(ctx context.Context, step *PreparedWebSocket, scope vars.Scope) Result {
-	switch step.Action {
+// ResetIteration releases the per-iteration session state.
+func (c *Client) ResetIteration() { c.CloseWebSockets() }
+
+// Protocol identifies the compiled WebSocket action.
+func (w *PreparedWebSocket) Protocol() string { return "websocket" }
+
+// EnvRefs returns the environment variables referenced by this action.
+func (w *PreparedWebSocket) EnvRefs() []string {
+	return mergeEnvRefs(templateEnvRefs(w.URL, w.Text), mapEnvRefs(w.Headers))
+}
+
+func (w *PreparedWebSocket) Extracts() bool { return false }
+
+// Execute runs one WebSocket action against a virtual user's session.
+func (w *PreparedWebSocket) Execute(ctx context.Context, session Session, scope vars.Scope) Result {
+	switch w.Action {
 	case config.WSActionConnect:
-		return c.wsConnect(ctx, step, scope)
+		return w.connect(ctx, session, scope)
 	case config.WSActionSend:
-		return c.wsSend(ctx, step, scope)
+		return w.send(ctx, session, scope)
 	case config.WSActionReceive:
-		return c.wsReceive(ctx, step, scope)
+		return w.receive(ctx, session, scope)
 	case config.WSActionClose:
-		return c.wsClose(ctx, step)
+		return w.closeAction(ctx, session)
 	default:
 		return Result{
 			Protocol: "WebSocket",
 			ErrKind:  ErrWebSocketProtocol,
-			Err:      fmt.Errorf("acción WebSocket desconocida %q", step.Action),
+			Err:      fmt.Errorf("acción WebSocket desconocida %q", w.Action),
 		}
 	}
 }
 
-func (c *Client) wsConnect(ctx context.Context, step *PreparedWebSocket, scope vars.Scope) Result {
+func (w *PreparedWebSocket) connect(ctx context.Context, session Session, scope vars.Scope) Result {
 	start := time.Now()
 	res := Result{Protocol: "WebSocket"}
-
-	rawURL, err := step.URL.Render(scope)
-	if err != nil {
+	if existing, ok := session.WSConn(w.Connection); ok && existing != nil {
 		res.Duration = time.Since(start)
-		res.ErrKind = ErrTemplate
-		res.Err = c.sanitize(err)
-		return res
-	}
-	resolved, err := c.resolveURL(rawURL)
-	if err != nil {
-		res.Duration = time.Since(start)
-		res.ErrKind = ErrTemplate
-		res.Err = c.sanitize(err)
-		return res
-	}
-	headers, err := renderWSHeaders(step.Headers, scope)
-	if err != nil {
-		res.Duration = time.Since(start)
-		res.ErrKind = ErrTemplate
-		res.Err = c.sanitize(err)
+		res.ErrKind = ErrWebSocketProtocol
+		res.Err = fmt.Errorf("la conexión WebSocket %q ya existe", w.Connection)
 		return res
 	}
 
-	ctx, cancel := c.wsContext(ctx, step)
+	rawURL, err := w.URL.Render(scope)
+	if err != nil {
+		res.Duration = time.Since(start)
+		res.ErrKind = ErrTemplate
+		res.Err = session.Sanitize(err)
+		return res
+	}
+	resolved, err := session.ResolveURL(rawURL)
+	if err != nil {
+		res.Duration = time.Since(start)
+		res.ErrKind = ErrTemplate
+		res.Err = session.Sanitize(err)
+		return res
+	}
+	headers, err := renderWSHeaders(w.Headers, scope)
+	if err != nil {
+		res.Duration = time.Since(start)
+		res.ErrKind = ErrTemplate
+		res.Err = session.Sanitize(err)
+		return res
+	}
+
+	ctx, cancel := w.context(ctx, session)
 	defer cancel()
 	conn, resp, err := websocket.Dial(ctx, resolved, &websocket.DialOptions{
-		HTTPClient:   c.wsHTTPClient,
+		HTTPClient:   session.WSHTTPClient(),
 		HTTPHeader:   headers,
-		Subprotocols: step.Subprotocols,
+		Subprotocols: w.Subprotocols,
 	})
 	res.Duration = time.Since(start)
 	if resp != nil {
 		res.Status = resp.StatusCode
 	}
 	if err != nil {
-		res.ErrKind = ErrWebSocketDial
-		res.Err = c.sanitize(err)
-		return res
-	}
-	if existing := c.wsConns[step.Connection]; existing != nil {
-		_ = conn.CloseNow()
-		res.ErrKind = ErrWebSocketProtocol
-		res.Err = fmt.Errorf("la conexión WebSocket %q ya existe", step.Connection)
+		res.ErrKind = classifyWSError(ctx, err, ErrWebSocketDial)
+		res.Err = session.Sanitize(err)
 		return res
 	}
 	conn.SetReadLimit(wsReadLimit)
-	c.wsConns[step.Connection] = conn
+	session.SetWSConn(w.Connection, conn)
 	res.Status = 101
-	res.Checks, res.CheckReason = evaluateWSConnect(step.Expect, res.Status, res.Duration)
+	res.Checks, res.CheckReason = evaluateWSConnect(w.Expect, res.Status, res.Duration)
 	return res
 }
 
-func (c *Client) wsSend(ctx context.Context, step *PreparedWebSocket, scope vars.Scope) Result {
+func (w *PreparedWebSocket) send(ctx context.Context, session Session, scope vars.Scope) Result {
 	start := time.Now()
 	res := Result{Protocol: "WebSocket"}
-	conn, ok := c.wsConns[step.Connection]
+	conn, ok := session.WSConn(w.Connection)
 	if !ok {
 		res.Duration = time.Since(start)
 		res.ErrKind = ErrWebSocketProtocol
-		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", step.Connection)
+		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", w.Connection)
 		return res
 	}
 
 	typ := websocket.MessageText
 	var data []byte
-	if step.Binary != nil {
+	if w.Binary != nil {
 		typ = websocket.MessageBinary
-		data = step.Binary
+		data = w.Binary
 	} else {
-		text, err := step.Text.Render(scope)
+		text, err := w.Text.Render(scope)
 		if err != nil {
 			res.Duration = time.Since(start)
 			res.ErrKind = ErrTemplate
-			res.Err = c.sanitize(err)
+			res.Err = session.Sanitize(err)
 			return res
 		}
 		data = []byte(text)
 	}
 
-	ctx, cancel := c.wsContext(ctx, step)
+	ctx, cancel := w.context(ctx, session)
 	defer cancel()
 	err := conn.Write(ctx, typ, data)
 	res.Duration = time.Since(start)
 	res.Bytes = int64(len(data))
 	if err != nil {
-		c.dropWSConn(step.Connection)
+		session.DropWSConn(w.Connection)
 		res.ErrKind = classifyWSError(ctx, err, ErrWebSocketSend)
-		res.Err = c.sanitize(err)
+		res.Err = session.Sanitize(err)
 		return res
 	}
-	res.Checks, res.CheckReason = evaluateWSDuration(step.Expect, res.Duration)
+	res.Checks, res.CheckReason = evaluateWSDuration(w.Expect, res.Duration)
 	return res
 }
 
-func (c *Client) wsReceive(ctx context.Context, step *PreparedWebSocket, scope vars.Scope) Result {
+func (w *PreparedWebSocket) receive(ctx context.Context, session Session, scope vars.Scope) Result {
 	start := time.Now()
 	res := Result{Protocol: "WebSocket"}
-	conn, ok := c.wsConns[step.Connection]
+	conn, ok := session.WSConn(w.Connection)
 	if !ok {
 		res.Duration = time.Since(start)
 		res.ErrKind = ErrWebSocketProtocol
-		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", step.Connection)
+		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", w.Connection)
 		return res
 	}
 
-	ctx, cancel := c.wsContext(ctx, step)
+	ctx, cancel := w.context(ctx, session)
 	defer cancel()
 	typ, data, err := conn.Read(ctx)
 	res.Duration = time.Since(start)
 	res.Bytes = int64(len(data))
 	if err != nil {
-		c.dropWSConn(step.Connection)
+		session.DropWSConn(w.Connection)
 		res.ErrKind = classifyWSError(ctx, err, ErrWebSocketReceive)
-		res.Err = c.sanitize(err)
+		res.Err = session.Sanitize(err)
 		return res
 	}
-	res.Checks, res.CheckReason = evaluateWSReceive(step.Expect, typ, data, res.Duration)
+	res.Checks, res.CheckReason = evaluateWSReceive(w.Expect, typ, data, res.Duration)
 	return res
 }
 
-func (c *Client) wsClose(ctx context.Context, step *PreparedWebSocket) Result {
+func (w *PreparedWebSocket) closeAction(ctx context.Context, session Session) Result {
 	start := time.Now()
 	res := Result{Protocol: "WebSocket"}
-	conn, ok := c.wsConns[step.Connection]
+	conn, ok := session.WSConn(w.Connection)
 	if !ok {
 		res.Duration = time.Since(start)
 		res.ErrKind = ErrWebSocketProtocol
-		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", step.Connection)
+		res.Err = fmt.Errorf("la conexión WebSocket %q no existe", w.Connection)
 		return res
 	}
-	ctx, cancel := c.wsContext(ctx, step)
+	session.DeleteWSConn(w.Connection)
+	closeCtx, cancel := w.context(ctx, session)
 	defer cancel()
-	err := conn.Close(websocket.StatusCode(step.CloseCode), step.CloseReason)
-	delete(c.wsConns, step.Connection)
-	res.Duration = time.Since(start)
-	if err != nil {
-		_ = conn.CloseNow()
-		res.ErrKind = ErrWebSocketClosed
-		res.Err = c.sanitize(err)
+
+	// coder/websocket.Close performs the RFC 6455 handshake with an internal
+	// five-second cap and does not accept a context. Run it aside so the step
+	// deadline bounds the virtual user; the goroutine still closes the socket
+	// when the library finishes.
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- conn.Close(websocket.StatusCode(w.CloseCode), w.CloseReason)
+	}()
+
+	select {
+	case err := <-closeDone:
+		res.Duration = time.Since(start)
+		if err != nil {
+			_ = conn.CloseNow()
+			res.ErrKind = classifyWSError(closeCtx, err, ErrWebSocketClosed)
+			res.Err = session.Sanitize(err)
+			return res
+		}
+		res.Checks, res.CheckReason = evaluateWSDuration(w.Expect, res.Duration)
+		return res
+	case <-closeCtx.Done():
+		res.Duration = time.Since(start)
+		res.ErrKind = classifyWSError(closeCtx, closeCtx.Err(), ErrWebSocketTimeout)
+		res.Err = session.Sanitize(closeCtx.Err())
+		return res
 	}
-	return res
 }
 
 func (c *Client) dropWSConn(name string) {
@@ -204,10 +237,10 @@ func (c *Client) dropWSConn(name string) {
 	}
 }
 
-func (c *Client) wsContext(ctx context.Context, step *PreparedWebSocket) (context.Context, context.CancelFunc) {
-	timeout := step.Timeout
+func (w *PreparedWebSocket) context(ctx context.Context, session Session) (context.Context, context.CancelFunc) {
+	timeout := w.Timeout
 	if timeout <= 0 {
-		timeout = c.wsTimeout
+		timeout = session.WSTimeout()
 	}
 	if timeout > 0 {
 		return context.WithTimeout(ctx, timeout)

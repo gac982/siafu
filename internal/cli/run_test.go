@@ -156,7 +156,7 @@ func TestRunCommandAdmissionRejected(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
 	}
-	for _, want := range []string{"5 000", "1 392", "No se ejecutó ninguna petición"} {
+	for _, want := range []string{"5 000", "81", "No se ejecutó ninguna petición"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("stderr = %q, want %q", stderr.String(), want)
 		}
@@ -203,7 +203,7 @@ func TestRunCommandOpenLoopAdmissionRejected(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
 	}
-	for _, want := range []string{"open_loop.max_in_flight", "15 000", "4 989", "No se ejecutó ninguna petición"} {
+	for _, want := range []string{"open_loop.max_in_flight", "15 000", "3 798", "No se ejecutó ninguna petición"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("stderr = %q, want %q", stderr.String(), want)
 		}

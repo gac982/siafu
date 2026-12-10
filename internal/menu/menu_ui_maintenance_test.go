@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Siafu contributors
 
-package cli
+package menu
 
 import (
 	"os"
@@ -246,5 +246,16 @@ func TestUIPruneShowsTotalBeforeEnter(t *testing.T) {
 	m = updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if view := m.View().Content; !strings.Contains(view, "Corridas actuales: 2") {
 		t.Errorf("vista = %q", view)
+	}
+}
+
+func TestReindexScreenSanitizesResult(t *testing.T) {
+	s := &reindexScreen{result: "\x1b[31mboom\x1b[0m"}
+	view := s.View(80, 24)
+	if strings.Contains(view, "\x1b[31m") {
+		t.Fatalf("view leaked the result's ANSI sequence: %q", view)
+	}
+	if !strings.Contains(view, "boom") {
+		t.Fatalf("view lost the result: %q", view)
 	}
 }

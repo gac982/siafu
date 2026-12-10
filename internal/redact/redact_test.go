@@ -90,3 +90,14 @@ func TestNewStillIgnoresShortGeneric(t *testing.T) {
 		t.Errorf("New cambió el comportamiento: %q", got)
 	}
 }
+
+func TestScrubWebSocketURLs(t *testing.T) {
+	r := New(nil)
+	got := r.Scrub(`dial "wss://user:pass@example.com/ws?token=hardcoded&ok=1": boom`)
+	if strings.Contains(got, "hardcoded") || strings.Contains(got, "pass@") {
+		t.Errorf("Scrub leaks WebSocket secrets: %q", got)
+	}
+	if !strings.Contains(got, "ok=1") {
+		t.Errorf("Scrub removed non-secret text: %q", got)
+	}
+}

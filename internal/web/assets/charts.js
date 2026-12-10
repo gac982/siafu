@@ -50,6 +50,21 @@ function niceMax(value) {
   return nice * power;
 }
 
+function nearestPoint(points, x) {
+  if (points.length === 0) return null;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (points[mid].x < x) lo = mid + 1;
+    else hi = mid;
+  }
+  const after = points[lo];
+  const before = points[lo - 1];
+  if (!before) return after;
+  return Math.abs(before.x - x) <= Math.abs(after.x - x) ? before : after;
+}
+
 export function lineChart(options = {}) {
   const {
     series = [],
@@ -71,7 +86,9 @@ export function lineChart(options = {}) {
     .map((item) => ({
       ...item,
       points: downsample(
-        (item.points || []).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)),
+        (item.points || [])
+          .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y))
+          .sort((a, b) => a.x - b.x),
         maxPoints,
       ),
     }))
@@ -213,10 +230,8 @@ export function lineChart(options = {}) {
     const x = ((event.clientX - rect.left) / rect.width) * CHART_WIDTH;
     if (x < margin.left || x > margin.left + innerW) return;
     const value = xMin + ((x - margin.left) / innerW) * (xMax - xMin);
-    let nearest = basePoints[0];
-    for (const point of basePoints) {
-      if (Math.abs(point.x - value) < Math.abs(nearest.x - value)) nearest = point;
-    }
+    const nearest = nearestPoint(basePoints, value);
+    if (!nearest) return;
     const px = sx(nearest.x);
     crosshair.setAttribute("x1", px);
     crosshair.setAttribute("x2", px);
@@ -224,24 +239,21 @@ export function lineChart(options = {}) {
 
     const lines = [`x ${formatX(nearest.x)}`];
     for (const item of plot) {
-      let closest = item.points[0];
-      for (const point of item.points) {
-        if (Math.abs(point.x - value) < Math.abs(closest.x - value)) closest = point;
-      }
+      const closest = nearestPoint(item.points, value);
       lines.push(`${item.name}: ${formatY(closest.y)}`);
     }
-    tooltipText.replaceChildren();
-    lines.forEach((line, index) => {
-      const tspan = svgEl("tspan", { x: 8, dy: 14 });
-      tspan.textContent = line;
-      if (index === 0) tspan.setAttribute("dy", 14);
-      tooltipText.append(tspan);
-    });
     const tooltipW = Math.min(220, Math.max(...lines.map((line) => line.length)) * 7 + 16);
     const tooltipH = lines.length * 14 + 8;
     let tooltipX = px + 10;
     if (tooltipX + tooltipW > CHART_WIDTH - 8) tooltipX = px - tooltipW - 10;
     const tooltipY = margin.top + 8;
+
+    tooltipText.replaceChildren();
+    lines.forEach((line) => {
+      const tspan = svgEl("tspan", { x: tooltipX + 8, dy: 14 });
+      tspan.textContent = line;
+      tooltipText.append(tspan);
+    });
     tooltipRect.setAttribute("x", tooltipX);
     tooltipRect.setAttribute("y", tooltipY);
     tooltipRect.setAttribute("width", tooltipW);

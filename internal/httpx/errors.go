@@ -48,3 +48,16 @@ const (
 	// ErrWebSocketProtocol means the WebSocket action or connection is invalid.
 	ErrWebSocketProtocol ErrorKind = "ws_protocol"
 )
+
+// IsTransportError reports whether an error kind represents a transport or
+// protocol failure rather than an application check.
+func IsTransportError(kind ErrorKind) bool {
+	switch kind {
+	case ErrDNS, ErrDial, ErrTLS, ErrTimeout, ErrRead, ErrRedirect, ErrProtocol,
+		ErrWebSocketDial, ErrWebSocketSend, ErrWebSocketReceive, ErrWebSocketTimeout,
+		ErrWebSocketClosed, ErrWebSocketProtocol:
+		return true
+	default:
+		return false
+	}
+}
