@@ -222,7 +222,7 @@ func TestUITwoRuns(t *testing.T) {
 	m = updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}) // result -> home
 
 	m = openMain(t, m, "Ejecutar una prueba")
-	m = updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEnter})
+	updateApp(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	if calls != 2 {
 		t.Errorf("corridas ejecutadas = %d; quiero 2", calls)
