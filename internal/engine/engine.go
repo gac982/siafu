@@ -24,6 +24,9 @@ type vuHandle struct {
 }
 
 // Engine runs one load test.
+// newTransport is replaceable from tests to assert cleanup paths.
+var newTransport = httpx.NewTransportWithIdle
+
 type Engine struct {
 	cfg       *config.Config
 	opts      Options
@@ -73,10 +76,16 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 	if cfg.Load.Mode == config.ModeOpen {
 		maxConns = cfg.Load.OpenLoop.MaxInFlight
 	}
-	transport, err := httpx.NewTransportWithIdle(cfg.Target, maxConns, cfg.Limits.MaxIdleConns)
+	transport, err := newTransport(cfg.Target, maxConns, cfg.Limits.MaxIdleConns)
 	if err != nil {
 		return nil, fmt.Errorf("preparar transporte: %w", err)
 	}
+	success := false
+	defer func() {
+		if !success {
+			_ = transport.Close()
+		}
+	}()
 
 	globals := make(map[string]vars.Template, len(cfg.Vars))
 	for name, raw := range cfg.Vars {
@@ -122,6 +131,7 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 		Stages:  len(cfg.Load.Stages),
 		Planned: planned,
 	}
+	success = true
 	return e, nil
 }
 

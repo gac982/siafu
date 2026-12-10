@@ -47,6 +47,7 @@ type openLoopWorker struct {
 
 func (e *Engine) superviseOpen(ctx context.Context, start time.Time, batches chan metrics.Batch, finalCh <-chan metrics.Snapshot, done chan<- Result) {
 	defer e.cancel()
+	defer func() { _ = e.transport.Close() }()
 
 	stageConfig := e.cfg.Load.OpenLoop.Stages
 	schedule := newRateSchedule(stageConfig)

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -70,7 +71,13 @@ func (r Result) ChecksPassed() int {
 type Transport struct {
 	HTTP http.RoundTripper
 	WS   *http.Transport
+
+	closed atomic.Bool
 }
+
+// IsClosed reports whether Close has been called. It is primarily useful for
+// lifecycle tests and observability.
+func (t *Transport) IsClosed() bool { return t.closed.Load() }
 
 // CloseIdleConnections releases idle connections held by both transports.
 func (t *Transport) CloseIdleConnections() {
@@ -86,6 +93,7 @@ func (t *Transport) CloseIdleConnections() {
 // closes the QUIC transport (UDP socket and read loop); HTTP/1.1 and HTTP/2
 // only drop idle connections. It is safe to call more than once.
 func (t *Transport) Close() error {
+	t.closed.Store(true)
 	var err error
 	switch closer := t.HTTP.(type) {
 	case io.Closer:
@@ -474,6 +482,7 @@ func readAnalyzedBody(ctx context.Context, body io.Reader, budget *AnalysisBudge
 	data := make([]byte, 0, 4096)
 	chunk := make([]byte, 32*1024)
 	var acquired int64
+	var totalRead int64
 	noop := func() {}
 
 	release := func() {
@@ -486,41 +495,45 @@ func readAnalyzedBody(ctx context.Context, body io.Reader, budget *AnalysisBudge
 	for {
 		n, err := body.Read(chunk)
 		if n > 0 {
+			totalRead += int64(n)
 			if len(data)+n > maxAnalysisBody {
 				release()
 				return nil, maxAnalysisBody, ErrBodyTooLarge, nil, noop, false
 			}
 			if budget != nil {
 				if policy == "" {
-					if err := budget.Acquire(ctx, int64(n)); err != nil {
+					if acqErr := budget.Acquire(ctx, int64(n)); acqErr != nil {
 						release()
-						return nil, acquired, classifyError(ctx, err), err, noop, false
+						return nil, totalRead, classifyError(ctx, acqErr), acqErr, noop, false
 					}
 				} else if !budget.TryAcquire(int64(n)) {
 					release()
 					if err != nil && !errors.Is(err, io.EOF) {
-						return nil, acquired, "", err, noop, false
+						return nil, totalRead, "", err, noop, false
 					}
 					_, drained, drainKind, drainErr := readResponseBody(body, false)
-					drained += int64(n)
+					totalRead += drained
+					if drainKind == ErrBodyTooLarge || totalRead > maxDiscardBody {
+						return nil, totalRead, ErrBodyTooLarge, nil, noop, false
+					}
 					if drainErr != nil {
-						return nil, acquired + drained, drainKind, drainErr, noop, false
+						return nil, totalRead, drainKind, drainErr, noop, false
 					}
 					if policy == config.AnalysisFail {
-						return nil, acquired + drained, ErrAnalysisBudget, fmt.Errorf("presupuesto de análisis agotado"), noop, false
+						return nil, totalRead, ErrAnalysisBudget, fmt.Errorf("presupuesto de análisis agotado"), noop, false
 					}
-					return nil, acquired + drained, "", nil, noop, true
+					return nil, totalRead, "", nil, noop, true
 				}
 			}
 			acquired += int64(n)
 			data = append(data, chunk[:n]...)
 		}
 		if errors.Is(err, io.EOF) {
-			return data, acquired, "", nil, release, false
+			return data, totalRead, "", nil, release, false
 		}
 		if err != nil {
 			release()
-			return nil, acquired, "", err, noop, false
+			return nil, totalRead, "", err, noop, false
 		}
 	}
 }
