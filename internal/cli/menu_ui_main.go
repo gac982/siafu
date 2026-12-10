@@ -82,7 +82,7 @@ func (s *mainScreen) View(width, height int) string {
 		s.list.View(width),
 	)
 	if width >= 64 && height >= 24 {
-		return lipgloss.JoinHorizontal(lipgloss.Center, tui.LogoMark(true), "  ", body)
+		return lipgloss.JoinHorizontal(lipgloss.Center, tui.LogoMark(tui.ColorEnabled()), "  ", body)
 	}
 	return body
 }

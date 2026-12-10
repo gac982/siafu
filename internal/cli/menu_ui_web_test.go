@@ -78,8 +78,11 @@ func TestUIWebBrowserFailure(t *testing.T) {
 	if view := m.View().Content; !strings.Contains(view, "http://127.0.0.1:9999") {
 		t.Errorf("vista = %q", view)
 	}
-	if !strings.Contains(errOut.String(), "no se pudo abrir el navegador") {
-		t.Errorf("stderr = %q", errOut.String())
+	if errOut.Len() != 0 {
+		t.Errorf("stderr should stay empty during AltScreen, got %q", errOut.String())
+	}
+	if view := m.View().Content; !strings.Contains(view, "No se pudo abrir el navegador") {
+		t.Errorf("vista = %q", view)
 	}
 }
 

@@ -134,7 +134,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.actions.Quit()
 		}
 		return m, tea.Quit
-	case "x":
+	case "x", "X":
 		m.logsFull = !m.logsFull
 		m.resizeViewport()
 	case "?":

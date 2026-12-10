@@ -248,3 +248,14 @@ func TestUIPruneShowsTotalBeforeEnter(t *testing.T) {
 		t.Errorf("vista = %q", view)
 	}
 }
+
+func TestReindexScreenSanitizesResult(t *testing.T) {
+	s := &reindexScreen{result: "\x1b[31mboom\x1b[0m"}
+	view := s.View(80, 24)
+	if strings.Contains(view, "\x1b[31m") {
+		t.Fatalf("view leaked the result's ANSI sequence: %q", view)
+	}
+	if !strings.Contains(view, "boom") {
+		t.Fatalf("view lost the result: %q", view)
+	}
+}

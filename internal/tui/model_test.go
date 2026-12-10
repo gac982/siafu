@@ -283,3 +283,14 @@ func TestFrameOpenLoopCards(t *testing.T) {
 		}
 	}
 }
+
+func TestLogFullscreenUppercaseX(t *testing.T) {
+	m := New(Actions{})
+	setSize(&m, 80, 24)
+	setFrame(&m, sampleFrame())
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	m = updated.(Model)
+	if !m.logsFull {
+		t.Fatal("uppercase X did not open fullscreen logs")
+	}
+}

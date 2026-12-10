@@ -272,7 +272,7 @@ func (s *reindexScreen) View(width, height int) string {
 	return lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.NewStyle().Foreground(tui.Bone).Bold(true).Render("Reindexar"),
 		"",
-		s.result,
+		safetext.Multiline(s.result),
 		"",
 		lipgloss.NewStyle().Foreground(tui.Ash).Render("Enter/Esc volver"),
 	)

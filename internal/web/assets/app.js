@@ -14,12 +14,13 @@ import {
 const app = document.getElementById("app");
 const filters = { q: "", mode: "", verdict: "" };
 let runsCache = null;
+let renderController = null;
 
 window.addEventListener("hashchange", () => render());
 window.addEventListener("DOMContentLoaded", () => render());
 
-async function getJSON(url) {
-  const response = await fetch(url, { headers: { Accept: "application/json" } });
+async function getJSON(url, signal = renderController?.signal) {
+  const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText}`);
   }
@@ -40,6 +41,9 @@ function parseRoute() {
 }
 
 async function render() {
+  if (renderController) renderController.abort();
+  renderController = new AbortController();
+
   const loading = document.createElement("div");
   loading.className = "hero";
   loading.innerHTML = `<img src="/logo.png" alt="Siafu"><p class="empty">Cargando…</p>`;
@@ -55,6 +59,7 @@ async function render() {
       await renderList();
     }
   } catch (error) {
+    if (error.name === "AbortError" || renderController.signal.aborted) return;
     const message = document.createElement("p");
     message.className = "error";
     message.textContent = `No se pudieron cargar los resultados: ${error.message}`;
@@ -239,10 +244,14 @@ function diagnosisList(run) {
   if (!run.diagnosis || run.diagnosis.length === 0) {
     return `<p class="empty">Sin hallazgos.</p>`;
   }
-  return `<ul class="diagnosis">${run.diagnosis.map((finding) => `
-    <li class="severity ${escapeHTML(finding.severity)}">
-      <span>${escapeHTML(finding.severity)}</span>${escapeHTML(finding.message)}
-    </li>`).join("")}</ul>`;
+  const allowed = new Set(["critical", "warning", "info"]);
+  return `<ul class="diagnosis">${run.diagnosis.map((finding) => {
+    const sev = allowed.has(finding.severity) ? finding.severity : "info";
+    return `
+    <li class="severity-${sev}">
+      <span>${escapeHTML(sev)}</span>${escapeHTML(finding.message)}
+    </li>`;
+  }).join("")}</ul>`;
 }
 
 function scenarioTable(run) {

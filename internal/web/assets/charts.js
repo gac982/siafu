@@ -230,18 +230,18 @@ export function lineChart(options = {}) {
       }
       lines.push(`${item.name}: ${formatY(closest.y)}`);
     }
-    tooltipText.replaceChildren();
-    lines.forEach((line, index) => {
-      const tspan = svgEl("tspan", { x: 8, dy: 14 });
-      tspan.textContent = line;
-      if (index === 0) tspan.setAttribute("dy", 14);
-      tooltipText.append(tspan);
-    });
     const tooltipW = Math.min(220, Math.max(...lines.map((line) => line.length)) * 7 + 16);
     const tooltipH = lines.length * 14 + 8;
     let tooltipX = px + 10;
     if (tooltipX + tooltipW > CHART_WIDTH - 8) tooltipX = px - tooltipW - 10;
     const tooltipY = margin.top + 8;
+
+    tooltipText.replaceChildren();
+    lines.forEach((line) => {
+      const tspan = svgEl("tspan", { x: tooltipX + 8, dy: 14 });
+      tspan.textContent = line;
+      tooltipText.append(tspan);
+    });
     tooltipRect.setAttribute("x", tooltipX);
     tooltipRect.setAttribute("y", tooltipY);
     tooltipRect.setAttribute("width", tooltipW);

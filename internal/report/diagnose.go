@@ -50,14 +50,18 @@ func Diagnose(r Report) []Finding {
 		add(SeverityCritical, "Hay variables de entorno o referencias sin resolver (%d). Revisar ${ENV:...} y los logs.", errorCounts["template"])
 	}
 
+	wsErrors := errorCounts["ws_dial"] + errorCounts["ws_send"] + errorCounts["ws_receive"] +
+		errorCounts["ws_timeout"] + errorCounts["ws_closed"] + errorCounts["ws_protocol"]
 	transport := errorCounts["dns"] + errorCounts["dial"] + errorCounts["tls"] +
-		errorCounts["timeout"] + errorCounts["read"] + errorCounts["redirect"]
+		errorCounts["timeout"] + errorCounts["read"] + errorCounts["redirect"] +
+		errorCounts["protocol"] + wsErrors
 	if transport > 0 && (transport*10 >= r.Global.Total || r.Global.Total < 10) {
 		add(SeverityCritical,
-			"El %.1f%% de las peticiones falló por transporte (dns %d, dial %d, tls %d, timeout %d, read %d, redirect %d). Revisar DNS, TLS, firewall o timeouts.",
+			"El %.1f%% de las peticiones falló por transporte (dns %d, dial %d, tls %d, timeout %d, read %d, redirect %d, protocol %d, ws %d). Revisar DNS, TLS, firewall o timeouts.",
 			float64(transport)/float64(r.Global.Total)*100,
 			errorCounts["dns"], errorCounts["dial"], errorCounts["tls"],
-			errorCounts["timeout"], errorCounts["read"], errorCounts["redirect"])
+			errorCounts["timeout"], errorCounts["read"], errorCounts["redirect"],
+			errorCounts["protocol"], wsErrors)
 	}
 
 	var statusFailures, s4xx, s5xx, s429 int64

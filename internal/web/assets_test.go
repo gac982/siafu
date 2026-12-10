@@ -45,6 +45,9 @@ func TestAssetsContainShell(t *testing.T) {
 	if !strings.Contains(charts, `"desc"`) {
 		t.Errorf("charts.js missing desc element")
 	}
+	if !strings.Contains(charts, "tooltipX + 8") {
+		t.Errorf("charts.js tooltip text is not positioned relative to tooltipX")
+	}
 
 	for _, name := range []string{"logo.png", "mark.png", "favicon.png"} {
 		if len(readAsset(t, fsys, name)) == 0 {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"strings"
 
@@ -265,7 +266,7 @@ func runRunsPrune(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "se eliminaría %d corrida(s):\n", len(entries))
 		for _, entry := range entries {
-			fmt.Fprintf(stdout, "  %s  %s\n", entry.RunID, entry.Name)
+			fmt.Fprintf(stdout, "  %s  %s\n", entry.RunID, safetext.Line(entry.Name))
 		}
 		return 0
 	}
@@ -378,7 +379,7 @@ func containsFold(haystack, needle string) bool {
 }
 
 func formatMS(ms float64) string {
-	if ms >= 1000 {
+	if math.Abs(ms) >= 1000 {
 		return fmt.Sprintf("%.2fs", ms/1000)
 	}
 	return fmt.Sprintf("%.1fms", ms)

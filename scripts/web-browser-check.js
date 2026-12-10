@@ -159,11 +159,11 @@ async function main() {
     await page.waitForSelector(".run-card");
     const cards = await page.locator(".run-card").count();
     const listText = await page.locator("body").innerText();
-    const listImages = await page.locator("img").count();
+    const listImages = await page.locator('img[src="x"]').count();
 
     await page.locator(".run-card").first().click();
     await page.waitForSelector(".charts-grid");
-    const detailImages = await page.locator("img").count();
+    const detailImages = await page.locator('img[src="x"]').count();
     const descCount = await page.locator("svg desc").count();
     const thresholdLines = await page.locator("line.threshold").count();
     const firstPath = await page.locator(".chart svg path").first().getAttribute("d");

@@ -334,3 +334,18 @@ func TestReportShowsAnalysisSkipped(t *testing.T) {
 		t.Errorf("diagnosis missing analysis skipped finding: %+v", rep.Diagnosis)
 	}
 }
+
+func TestBuildAbortedUsesActualDurationForRPS(t *testing.T) {
+	cfg := baseConfig()
+	snap := baseSnapshot()
+	snap.Total = 100
+	snap.Elapsed = time.Second
+	rep := Build(snap, cfg, sysmetrics.Summary{}, Meta{
+		Planned: time.Minute,
+		Actual:  time.Second,
+		Aborted: true,
+	})
+	if rep.Global.RPSAvg != 100 {
+		t.Fatalf("RPSAvg = %v; want 100 for an aborted run's actual duration", rep.Global.RPSAvg)
+	}
+}

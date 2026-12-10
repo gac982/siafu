@@ -94,7 +94,6 @@ func (s *webScreen) open() {
 	}
 	if err := s.deps.openBrowser(s.url); err != nil {
 		s.browserErr = err
-		fmt.Fprintf(s.deps.errOut, "no se pudo abrir el navegador: %v\nAbre %s manualmente.\n", err, s.url)
 		return
 	}
 	s.browserErr = nil

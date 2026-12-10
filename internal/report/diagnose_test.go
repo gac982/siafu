@@ -206,3 +206,15 @@ func TestDiagnose429Beats5xx(t *testing.T) {
 		t.Errorf("duplicate cause reported: %+v", findings)
 	}
 }
+
+func TestDiagnoseProtocolAndWebSocketErrors(t *testing.T) {
+	for _, kind := range []string{"protocol", "ws_dial", "ws_timeout"} {
+		t.Run(kind, func(t *testing.T) {
+			r := diagnosisReport()
+			r.Global.Errors = []metrics.ErrorCount{{Kind: kind, Count: 10}}
+			if findings := Diagnose(r); !hasFinding(findings, "transporte") {
+				t.Fatalf("findings = %+v; want a transport finding for %s", findings, kind)
+			}
+		})
+	}
+}

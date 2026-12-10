@@ -280,3 +280,38 @@ func TestRunsListMissingDirDoesNotCreate(t *testing.T) {
 		t.Fatalf("runs list created the directory: %v", err)
 	}
 }
+
+func TestFormatMSNegative(t *testing.T) {
+	if got := formatMS(-1500); got != "-1.50s" {
+		t.Fatalf("formatMS(-1500) = %q; want -1.50s", got)
+	}
+}
+
+func TestRunsPruneDryRunSanitizesNames(t *testing.T) {
+	dir := t.TempDir()
+	store, err := results.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Rand = rand.Reader
+	if _, err := store.Save(results.RunRecord{
+		Name:      "\x1b[31mred\x1b[0m",
+		Mode:      "closed",
+		Verdict:   "PASS",
+		CreatedAt: time.Now(),
+		Global:    results.Global{Requests: 1},
+	}, nil, "summary"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runCLI(t, "runs", "prune", "--keep", "0", "--dry-run", "--results-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit = %d (stderr: %s)", code, stderr)
+	}
+	if strings.Contains(stdout, "\x1b") {
+		t.Fatalf("prune output leaked an ANSI escape: %q", stdout)
+	}
+	if !strings.Contains(stdout, "red") {
+		t.Fatalf("prune output lost the name: %q", stdout)
+	}
+}
