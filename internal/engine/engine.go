@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gac982/siafu/internal/config"
@@ -37,14 +36,13 @@ type Engine struct {
 	analysis  *httpx.AnalysisBudget
 	seed      int64
 
-	started  atomic.Bool
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	startOnce sync.Once
+	stopCh    chan struct{}
+	stopOnce  sync.Once
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 
-	runMu sync.Mutex
-	run   *Run
+	run *Run
 
 	statusMu sync.RWMutex
 	status   Status
@@ -137,12 +135,13 @@ func New(cfg *config.Config, opts Options) (*Engine, error) {
 
 // Start launches the run and returns its live channels. It is single-use.
 func (e *Engine) Start(ctx context.Context) *Run {
-	if !e.started.CompareAndSwap(false, true) {
-		e.runMu.Lock()
-		defer e.runMu.Unlock()
-		return e.run
-	}
+	e.startOnce.Do(func() {
+		e.run = e.start(ctx)
+	})
+	return e.run
+}
 
+func (e *Engine) start(ctx context.Context) *Run {
 	start := e.opts.Now()
 	runCtx, cancel := context.WithCancel(ctx)
 	e.cancel = cancel
@@ -171,9 +170,6 @@ func (e *Engine) Start(ctx context.Context) *Run {
 
 	doneCh := make(chan Result, 1)
 	run := &Run{Snapshots: public, Done: doneCh}
-	e.runMu.Lock()
-	e.run = run
-	e.runMu.Unlock()
 
 	if e.cfg.Load.Mode == config.ModeOpen {
 		go e.superviseOpen(runCtx, start, batches, finalCh, doneCh)

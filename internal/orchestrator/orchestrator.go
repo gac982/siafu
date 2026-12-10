@@ -124,18 +124,24 @@ func runPlain(ctx context.Context, cfg *config.Config, loadEngine *engine.Engine
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
+	snapshots := run.Snapshots
+	hosts := hostCh
 	var latest metrics.Snapshot
 	for {
 		select {
-		case snapshot, ok := <-run.Snapshots:
-			if ok {
-				latest = snapshot
+		case snapshot, ok := <-snapshots:
+			if !ok {
+				snapshots = nil
+				continue
 			}
-		case sample, ok := <-hostCh:
-			if ok {
-				host.Add(sample)
-				recorder.AddHost(sample)
+			latest = snapshot
+		case sample, ok := <-hosts:
+			if !ok {
+				hosts = nil
+				continue
 			}
+			host.Add(sample)
+			recorder.AddHost(sample)
 		case <-ticker.C:
 			status := loadEngine.Status()
 			if status.Mode == config.ModeOpen {
@@ -172,6 +178,16 @@ func runPlain(ctx context.Context, cfg *config.Config, loadEngine *engine.Engine
 	}
 }
 
+type tuiProgram interface {
+	Send(tea.Msg)
+	Quit()
+	Run() (tea.Model, error)
+}
+
+var newTUIProgram = func(model tea.Model, opts ...tea.ProgramOption) tuiProgram {
+	return tea.NewProgram(model, opts...)
+}
+
 func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, loadEngine *engine.Engine, run *engine.Run, hostCh <-chan sysmetrics.Snapshot, host *sysmetrics.Accumulator, logs *logbuf.Buffer, memoryExceeded *atomic.Bool, recorder *Recorder, opts Options) (report.Report, int) {
 	var finished atomic.Bool
 
@@ -183,7 +199,7 @@ func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, 
 			}
 		},
 	})
-	program := tea.NewProgram(model, tea.WithContext(ctx))
+	program := newTUIProgram(model, tea.WithContext(ctx))
 
 	programDone := make(chan error, 1)
 	go func() {
@@ -194,20 +210,26 @@ func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
+	snapshots := run.Snapshots
+	hosts := hostCh
 	var latest metrics.Snapshot
 	var hostSnapshot sysmetrics.Snapshot
 	for {
 		select {
-		case snapshot, ok := <-run.Snapshots:
-			if ok {
-				latest = snapshot
+		case snapshot, ok := <-snapshots:
+			if !ok {
+				snapshots = nil
+				continue
 			}
-		case sample, ok := <-hostCh:
-			if ok {
-				hostSnapshot = sample
-				host.Add(sample)
-				recorder.AddHost(sample)
+			latest = snapshot
+		case sample, ok := <-hosts:
+			if !ok {
+				hosts = nil
+				continue
 			}
+			hostSnapshot = sample
+			host.Add(sample)
+			recorder.AddHost(sample)
 		case <-ticker.C:
 			program.Send(tui.FrameMsg{Frame: frameFrom(cfg, latest, hostSnapshot, logs, loadEngine.Status())})
 		case result := <-run.Done:
@@ -244,7 +266,9 @@ func runTUI(ctx context.Context, cancel context.CancelFunc, cfg *config.Config, 
 				fmt.Fprintln(opts.Stderr, err)
 			}
 			select {
-			case <-run.Done:
+			case result := <-run.Done:
+				rep := buildReport(cfg, loadEngine, result, host, memoryExceeded.Load())
+				return rep, abortCode(rep)
 			case <-time.After(2 * time.Second):
 			}
 			if memoryExceeded.Load() {
