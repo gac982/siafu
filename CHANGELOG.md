@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.2 — 2026-12-18
+
+### Cambiado
+
+- Integración de los PRs de dependencias: `charm.land/bubbletea/v2` 2.2.0 → 2.3.0, `github.com/coder/websocket` 1.8.15 → 1.8.16, `golang.org/x/sys` 0.50.0 → 0.51.0 y `golang.org/x/term` 0.48.0 → 0.49.0.
+- `golang.org/x/net` 0.62.0 → 0.64.0 y `golang.org/x/crypto` 0.59.0 → 0.60.0.
+
+### Corregido
+
+- Vulnerabilidades detectadas por `govulncheck -mode binary` en `v0.5.1`: `GO-2026-7051`, `GO-2026-7052` y las del estándar de Go 1.27.4 (`GO-2026-7037`, `GO-2026-7038`, `GO-2026-7039`, `GO-2026-7049`), corregidas con `x/net v0.64.0` y Go 1.27.5.
+
+### Verificación
+
+- `go test ./...`, `make check` (con `-race`), `make e2e`, `make vuln` (source y binary con Go 1.27.5), `make tui-smoke`, `make web-smoke` y `make build-all` verdes.
+
 ## v0.5.1 — 2026-12-10
 
 ### Cambiado
