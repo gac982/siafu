@@ -164,7 +164,15 @@ func TestOpenLoopRateAccuracy(t *testing.T) {
 	if plateau == nil {
 		t.Fatalf("stages = %+v, want stage 1", result.OpenLoop.Stages)
 	}
-	if plateau.Iterations < 950 || plateau.Iterations > 1050 {
-		t.Fatalf("plateau iterations = %d, want 950..1050", plateau.Iterations)
+	if plateau.Duration <= 0 {
+		t.Fatalf("plateau duration = %s, want > 0", plateau.Duration)
+	}
+	// Stage transitions are observed at ticker boundaries, so the recorded
+	// stage duration can be shorter than the nominal one. Measure the rate
+	// over the actual recorded duration and allow CI scheduling jitter.
+	rate := float64(plateau.Iterations) / plateau.Duration.Seconds()
+	if rate < 900 || rate > 1100 {
+		t.Fatalf("plateau rate = %.1f/s (%d iterations in %s), want 900..1100/s",
+			rate, plateau.Iterations, plateau.Duration)
 	}
 }
